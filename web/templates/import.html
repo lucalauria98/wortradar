@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% set active = 'import' %}
+{% block title %}Import · WortRadar{% endblock %}
+{% block body %}
+<h1>➕ Text importieren</h1>
+<p class="muted">Songtext, Blogpost oder Buch einfügen oder als Datei hochladen
+  (TXT, MD, LRC, SRT, VTT, PDF, EPUB). Bleibt privat auf deinem Konto.</p>
+
+{% if error %}<div class="alert err">{{ error }}</div>{% endif %}
+
+<form method="post" action="/import" enctype="multipart/form-data">
+  <label>Titel (optional)</label>
+  <input type="text" name="title" placeholder="z. B. Mein Lieblingssong">
+
+  <label>Typ</label>
+  <select name="doc_type">
+    <option value="song">🎵 Song</option>
+    <option value="text" selected>📄 Text</option>
+    <option value="blog">📝 Blog</option>
+    <option value="buch">📖 Buch</option>
+    <option value="film">🎬 Film/Untertitel</option>
+  </select>
+
+  <label>Text einfügen</label>
+  <textarea name="text" placeholder="Text hier einfügen …"></textarea>
+
+  <label>… oder Datei hochladen</label>
+  <input type="file" name="file" accept=".txt,.md,.lrc,.srt,.vtt,.pdf,.epub">
+
+  <button class="btn primary" type="submit">Analysieren &amp; Deck erstellen</button>
+</form>
+{% endblock %}

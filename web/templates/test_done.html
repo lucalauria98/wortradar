@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% set active = 'test' %}
+{% block title %}Fertig · WortRadar{% endblock %}
+{% block body %}
+<h1>✅ Kalibrierung fertig!</h1>
+<p>Alle Coverage-Prognosen nutzen ab jetzt dein persönliches Profil.</p>
+
+<div class="card">
+  <div class="metric">
+    <div><div class="big">~{{ "{:,}".format(vocab).replace(",", ".") }}</div>
+      <div class="muted">Wortfamilien</div></div>
+    <div><div class="big">{{ "%.2f"|format(p.b) }}</div>
+      <div class="muted">50%-Schwelle (Zipf)</div></div>
+    <div><div class="big">{{ "%.0f"|format(p.g*100) }}%</div>
+      <div class="muted">Rate-Quote</div></div>
+  </div>
+</div>
+
+{% if p.g > 0.2 %}
+<div class="alert warn">Du hast bei vielen erfundenen Wörtern „Kenne ich“ getippt –
+  die Schätzung ist entsprechend unsicherer.</div>
+{% endif %}
+
+<a class="btn primary" href="/">📚 Zur Bibliothek</a>
+<form method="post" action="/test/start"><button class="btn ghost">Test wiederholen</button></form>
+{% endblock %}

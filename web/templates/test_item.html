@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% set show_nav = false %}
+{% block title %}Test · WortRadar{% endblock %}
+{% block body %}
+<div class="bar" style="margin-top:8px">
+  <span style="width: {{ ((i / n)*100)|round(0) }}%"></span></div>
+<p class="muted center">Wort {{ i + 1 }} von {{ n }}</p>
+
+<div class="card">
+  <div class="testword">{{ item.word }}</div>
+</div>
+
+<div class="bigbtns">
+  <form method="post" action="/test/answer">
+    <input type="hidden" name="known" value="0">
+    <button class="btn" type="submit">❌ Kenne ich nicht</button>
+  </form>
+  <form method="post" action="/test/answer">
+    <input type="hidden" name="known" value="1">
+    <button class="btn primary" type="submit">✅ Kenne ich</button>
+  </form>
+</div>
+{% endblock %}

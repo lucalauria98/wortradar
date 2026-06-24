@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% set active = 'test' %}
+{% block title %}Wortschatztest · WortRadar{% endblock %}
+{% block body %}
+<h1>🧪 Wortschatztest</h1>
+<p>In <strong>~3 Minuten</strong> schätzt WortRadar deinen englischen Wortschatz:
+  Du siehst nacheinander Wörter und tippst nur <strong>Kenne ich /
+  Kenne ich nicht</strong>.</p>
+<div class="alert warn">⚠️ <strong>Ehrlichkeit zahlt sich aus:</strong> Es sind auch
+  <em>erfundene</em> Wörter dabei. Wer rät, verschlechtert nur die eigene Prognose.</div>
+
+{% if calibrated %}
+<div class="alert ok">Bereits kalibriert (~{{ "{:,}".format(vocab).replace(",", ".") }}
+  Wortfamilien). Du kannst den Test jederzeit wiederholen.</div>
+{% endif %}
+
+<form method="post" action="/test/start">
+  <button class="btn primary" type="submit">Test starten</button>
+</form>
+{% endblock %}

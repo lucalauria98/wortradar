@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% set active = 'learn' %}
+{% block title %}Lernen · WortRadar{% endblock %}
+{% block body %}
+<p class="muted center">{{ n }} Karte{{ 'n' if n != 1 }} fällig</p>
+
+<div class="card" style="text-align:center">
+  <div class="testword" style="padding:24px 0">{{ card.lemma }}</div>
+  <p class="muted" id="cloze">{{ cloze }}</p>
+
+  <div id="back" style="display:none">
+    <hr style="border-color:#2a3547;margin:14px 0">
+    <div style="font-size:1.3rem;color:var(--accent);font-weight:600">{{ translation }}</div>
+    <p class="muted">{{ ctx_text }}</p>
+  </div>
+</div>
+
+<button class="btn primary" id="reveal" onclick="reveal()">Aufdecken</button>
+
+<div id="ratings" style="display:none">
+  <p class="muted center">Wie gut saß das Wort?</p>
+  <div class="bigbtns">
+    {% for val, label in [(1,'Nochmal'),(2,'Schwer'),(3,'Gut'),(4,'Einfach')] %}
+    <form method="post" action="/learn/rate">
+      <input type="hidden" name="lemma_id" value="{{ card.lemma_id }}">
+      <input type="hidden" name="fsrs" value="{{ card.fsrs or '' }}">
+      <input type="hidden" name="rating" value="{{ val }}">
+      <button class="btn{{ ' primary' if val>=3 }}" type="submit">{{ label }}</button>
+    </form>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+function reveal() {
+  document.getElementById('back').style.display = 'block';
+  document.getElementById('reveal').style.display = 'none';
+  document.getElementById('ratings').style.display = 'block';
+  document.getElementById('cloze').style.display = 'none';
+}
+</script>
+{% endblock %}

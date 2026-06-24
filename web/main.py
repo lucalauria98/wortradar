@@ -1,0 +1,339 @@
+"""WortRadar – mobiles Web-Frontend (FastAPI + Jinja2, schlank, wenig JS).
+
+Ersetzt schrittweise das Streamlit-UI (app.py). Die gesamte Logik bleibt in
+core/ – hier ist nur die HTTP-/HTML-Schicht. Login über core.auth (Supabase),
+Nutzertrennung über db.set_current_user() pro Request.
+
+Start lokal:
+    uvicorn web.main:app --reload --port 8000
+"""
+from __future__ import annotations
+
+import os
+import secrets
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+
+# ── Secrets aus Umgebung spiegeln (wie in app.py); lokal optional ────────────
+# Auf dem Server liegen SUPABASE_*, DATABASE_URL, GROQ_API_KEY etc. in der
+# Umgebung. Lokal ohne Config läuft alles über SQLite + Dev-Modus ohne Login.
+
+from core import auth, db, dictionary, srs  # noqa: E402
+from core import vocab_model as vm  # noqa: E402
+from core.coverage import doc_analysis, doc_stats, unlock_words  # noqa: E402
+from core.importers import parse_pasted, parse_upload  # noqa: E402
+from core.pipeline import ingest_document  # noqa: E402
+
+BASE = Path(__file__).resolve().parent
+templates = Jinja2Templates(directory=str(BASE / "templates"))
+# Template-Cache aus: umgeht einen Jinja2-LRUCache-Bug unter Python 3.14
+# ("unhashable type"). Neu-Laden kostet bei unserer Größe nichts Messbares.
+templates.env.cache = None
+
+app = FastAPI(title="WortRadar")
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=os.environ.get("SESSION_SECRET") or secrets.token_hex(32),
+    https_only=False,          # Render/Cloud Run terminieren TLS am Proxy
+    same_site="lax",
+)
+app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
+
+# Schema einmalig anlegen (idempotent).
+db.init_db()
+
+
+# ── Hilfen ───────────────────────────────────────────────────────────────────
+DOC_TYPES = {"song": "🎵", "buch": "📖", "blog": "📝", "film": "🎬", "text": "📄"}
+AMPEL = {"gruen": "#3ddc84", "gelb": "#ffb454", "rot": "#ff5d5d"}
+
+
+def current_user(request: Request) -> dict | None:
+    """Liest den eingeloggten Nutzer aus der Session und setzt die DB-user_id.
+    Im Dev-Modus (Supabase nicht konfiguriert) ist niemand eingeloggt nötig."""
+    user = request.session.get("user")
+    db.set_current_user(user["id"] if user else None)
+    return user
+
+
+def login_required(request: Request) -> dict | None:
+    """Gibt den Nutzer zurück, oder None wenn ein Redirect nötig ist.
+    Wenn Supabase nicht konfiguriert ist, läuft die App ohne Login (Dev)."""
+    user = current_user(request)
+    if auth.is_configured() and not user:
+        return None
+    return user or {"id": "local", "email": "lokal"}
+
+
+def word_known(tok: dict) -> bool:
+    """Binär grün/rot – gleiche Regel wie im alten UI."""
+    st = tok["status"]
+    if st in ("known", "ignored"):
+        return True
+    if st in ("unknown", "learning"):
+        return False
+    return tok["p"] >= 0.5
+
+
+def coverage_label(c: float) -> str:
+    if c >= 0.98:
+        return "🟢 komfortabel"
+    if c >= 0.95:
+        return "🟡 machbar"
+    return "🔴 anstrengend"
+
+
+def render_doc_lines(doc_id: int) -> tuple[list[dict], object]:
+    """Bereitet Zeilen fürs Template auf: jedes Token mit Farbe & lemma_id."""
+    lines, stats = doc_analysis(doc_id)
+    translations = {}
+    lemmas = [t["lemma"] for lv in lines for t in lv.tokens if t.get("lemma")]
+    if lemmas:
+        translations = db.dict_lookup(list(set(lemmas)))
+    out = []
+    for lv in lines:
+        segs, cur = [], 0
+        for t in sorted(lv.tokens, key=lambda x: x["c0"]):
+            if t["c0"] > cur:
+                segs.append({"plain": lv.text[cur:t["c0"]]})
+            de = translations.get(t.get("lemma") or "")
+            segs.append({
+                "surface": t["surface"],
+                "lid": t.get("lemma_id"),
+                "known": word_known(t),
+                "tip": (t.get("lemma") or "") + (f" → {de}" if de else ""),
+            })
+            cur = t["c1"]
+        if cur < len(lv.text):
+            segs.append({"plain": lv.text[cur:]})
+        out.append({"segs": segs, "color": AMPEL.get(lv.ampel, "#888"),
+                    "t_start": lv.t_start})
+    return out, stats
+
+
+# ── Auth-Routen ──────────────────────────────────────────────────────────────
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    if current_user(request):
+        return RedirectResponse("/", status_code=303)
+    return templates.TemplateResponse(request, "login.html", {
+        "request": request, "configured": auth.is_configured(), "error": None})
+
+
+@app.post("/login", response_class=HTMLResponse)
+def login_submit(request: Request, email: str = Form(...), password: str = Form(...)):
+    try:
+        user = auth.sign_in(email, password)
+        request.session["user"] = {"id": user["id"], "email": user["email"]}
+        return RedirectResponse("/", status_code=303)
+    except Exception as e:  # noqa: BLE001
+        return templates.TemplateResponse(request, "login.html", {
+            "request": request, "configured": True,
+            "error": auth.friendly_error(e)}, status_code=400)
+
+
+@app.post("/register", response_class=HTMLResponse)
+def register_submit(request: Request, email: str = Form(...), password: str = Form(...)):
+    try:
+        res = auth.sign_up(email, password)
+        if res.get("needs_confirm"):
+            return templates.TemplateResponse(request, "login.html", {
+                "request": request, "configured": True, "error": None,
+                "info": "Fast fertig! Bestätige deine E-Mail, dann anmelden."})
+        if res.get("id"):
+            request.session["user"] = {"id": res["id"], "email": res["email"]}
+            return RedirectResponse("/", status_code=303)
+    except Exception as e:  # noqa: BLE001
+        return templates.TemplateResponse(request, "login.html", {
+            "request": request, "configured": True,
+            "error": auth.friendly_error(e)}, status_code=400)
+    return RedirectResponse("/login", status_code=303)
+
+
+@app.get("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
+
+
+# ── Bibliothek (Startseite) ──────────────────────────────────────────────────
+@app.get("/", response_class=HTMLResponse)
+def library(request: Request):
+    user = login_required(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    docs = []
+    for d in db.list_documents():
+        s = doc_stats(d["id"])
+        docs.append({
+            "id": d["id"], "title": d["title"],
+            "icon": DOC_TYPES.get(d["doc_type"], "📄"),
+            "coverage": s.coverage, "label": coverage_label(s.coverage),
+            "words_to_98": s.words_to_98,
+        })
+    return templates.TemplateResponse(request, "library.html", {
+        "request": request, "user": user, "docs": docs,
+        "calibrated": vm.is_calibrated(),
+        "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None,
+    })
+
+
+# ── Import ───────────────────────────────────────────────────────────────────
+@app.get("/import", response_class=HTMLResponse)
+def import_page(request: Request):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse(request, "import.html", {"request": request})
+
+
+@app.post("/import")
+async def import_submit(request: Request, title: str = Form(""),
+                        doc_type: str = Form("text"), text: str = Form(""),
+                        file: UploadFile | None = None):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    if file is not None and file.filename:
+        data = await file.read()
+        lines = parse_upload(file.filename, data)
+        title = title or Path(file.filename).stem
+    else:
+        lines = parse_pasted(text)
+        title = title or "Ohne Titel"
+    if not lines:
+        return templates.TemplateResponse(request, "import.html", {
+            "request": request, "error": "Kein Text erkannt."}, status_code=400)
+    doc_id = ingest_document(title, doc_type, lines)
+    return RedirectResponse(f"/doc/{doc_id}", status_code=303)
+
+
+# ── Dokument-Ansicht ─────────────────────────────────────────────────────────
+@app.get("/doc/{doc_id}", response_class=HTMLResponse)
+def document(request: Request, doc_id: int):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    doc = db.get_document(doc_id)
+    if not doc:
+        return RedirectResponse("/", status_code=303)
+    lines, stats = render_doc_lines(doc_id)
+    return templates.TemplateResponse(request, "document.html", {
+        "request": request, "doc": doc, "lines": lines, "stats": stats,
+        "label": coverage_label(stats.coverage),
+        "icon": DOC_TYPES.get(doc["doc_type"], "📄"),
+    })
+
+
+@app.post("/word/{lemma_id}/toggle")
+async def toggle_word(request: Request, lemma_id: int):
+    """Ein Klick dreht die Farbe um: known<->unknown. Liefert neuen Zustand."""
+    login_required(request)
+    body = await request.json()
+    was_known = bool(body.get("was_known"))
+    db.set_status(lemma_id, "known" if not was_known else "unknown")
+    return JSONResponse({"known": not was_known})
+
+
+@app.post("/doc/{doc_id}/delete")
+def delete_doc(request: Request, doc_id: int):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    db.delete_document(doc_id)
+    return RedirectResponse("/", status_code=303)
+
+
+# ── Wortschatztest ───────────────────────────────────────────────────────────
+@app.get("/test", response_class=HTMLResponse)
+def test_page(request: Request):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    test = request.session.get("test")
+    if not test:
+        return templates.TemplateResponse(request, "test_start.html", {
+            "request": request, "calibrated": vm.is_calibrated(),
+            "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None})
+    items, i = test["items"], test["i"]
+    if i < len(items):
+        return templates.TemplateResponse(request, "test_item.html", {
+            "request": request, "item": items[i], "i": i, "n": len(items)})
+    # fertig -> auswerten
+    params = vm.fit_curve(test["answers"])
+    vm.save_model(params)
+    request.session["test"] = None
+    return templates.TemplateResponse(request, "test_done.html", {
+        "request": request, "p": params,
+        "vocab": vm.estimate_vocab_size(params)})
+
+
+@app.post("/test/start")
+def test_start(request: Request):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    items = vm.make_test_items()
+    request.session["test"] = {"items": items, "i": 0,
+                               "session": str(uuid.uuid4()), "answers": []}
+    return RedirectResponse("/test", status_code=303)
+
+
+@app.post("/test/answer")
+def test_answer(request: Request, known: str = Form(...)):
+    test = request.session.get("test")
+    if not test:
+        return RedirectResponse("/test", status_code=303)
+    login_required(request)
+    i = test["i"]
+    it = test["items"][i]
+    known_b = known == "1"
+    db.save_test_answer(test["session"], it["word"], it["zipf"],
+                        it["pseudo"], known_b)
+    test["answers"].append({"zipf": it["zipf"], "pseudo": it["pseudo"],
+                            "answer": known_b})
+    test["i"] += 1
+    request.session["test"] = test
+    return RedirectResponse("/test", status_code=303)
+
+
+# ── Heute lernen (Flip-Karten, FSRS) ─────────────────────────────────────────
+import re as _re
+
+from fsrs import Rating  # noqa: E402
+
+_RATINGS = {1: Rating.Again, 2: Rating.Hard, 3: Rating.Good, 4: Rating.Easy}
+
+
+@app.get("/learn", response_class=HTMLResponse)
+def learn(request: Request, doc_id: int | None = None):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    cards = db.due_cards(doc_id)
+    if not cards:
+        return templates.TemplateResponse(request, "learn_done.html", {
+            "request": request})
+    card = cards[0]
+    ctx = db.lemma_first_context(card["lemma_id"], doc_id)
+    ctx_text = ctx["text"] if ctx else ""
+    cloze = (_re.sub(_re.escape(ctx["surface"]), "_____", ctx_text,
+                     flags=_re.IGNORECASE) if ctx else "")
+    return templates.TemplateResponse(request, "learn.html", {
+        "request": request, "card": card, "n": len(cards),
+        "ctx_text": ctx_text, "cloze": cloze,
+        "translation": card["translation"] or "(noch keine Übersetzung)",
+    })
+
+
+@app.post("/learn/rate")
+def learn_rate(request: Request, lemma_id: int = Form(...),
+               fsrs: str = Form(""), rating: int = Form(...)):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    srs.review(lemma_id, fsrs or None, _RATINGS.get(rating, Rating.Good))
+    return RedirectResponse("/learn", status_code=303)
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}

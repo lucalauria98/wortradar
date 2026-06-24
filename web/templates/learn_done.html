@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% set active = 'learn' %}
+{% block title %}Lernen · WortRadar{% endblock %}
+{% block body %}
+<h1>🃏 Heute lernen</h1>
+<div class="card center">
+  <p style="font-size:2.5rem;margin:10px">🎉</p>
+  <p>Keine fälligen Karten. Komm später wieder – FSRS meldet sich, kurz bevor
+    du ein Wort vergessen würdest.</p>
+  <a class="btn primary" href="/">📚 Zur Bibliothek</a>
+</div>
+<p class="muted center">Neue Wörter kommen automatisch ins Lernen, sobald du
+  sie im Text als „kenne ich nicht“ markierst.</p>
+{% endblock %}

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10151c">
+  <title>{% block title %}WortRadar{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="wrap">
+    {% block body %}{% endblock %}
+  </main>
+
+  {% if show_nav|default(true) %}
+  <nav class="tabbar">
+    <a href="/" class="{{ 'on' if active=='lib' }}"><span>📚</span>Bibliothek</a>
+    <a href="/import" class="{{ 'on' if active=='import' }}"><span>➕</span>Import</a>
+    <a href="/test" class="{{ 'on' if active=='test' }}"><span>🧪</span>Test</a>
+    <a href="/learn" class="{{ 'on' if active=='learn' }}"><span>🃏</span>Lernen</a>
+  </nav>
+  {% endif %}
+
+  <script src="/static/app.js"></script>
+  {% block script %}{% endblock %}
+</body>
+</html>

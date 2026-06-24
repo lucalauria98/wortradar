@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.title }} · WortRadar{% endblock %}
+{% block body %}
+<div class="topbar">
+  <a href="/" class="muted">← Bibliothek</a>
+  <form method="post" action="/doc/{{ doc.id }}/delete"
+        onsubmit="return confirm('Dokument wirklich löschen?')">
+    <button class="btn ghost" style="width:auto;padding:6px 12px;margin:0">🗑️</button>
+  </form>
+</div>
+
+<h1>{{ icon }} {{ doc.title }}</h1>
+
+<div class="card">
+  <div class="metric">
+    <div><div class="big">{{ "%.0f"|format(stats.coverage*100) }}%</div>
+      <div class="muted">{{ label }}</div></div>
+    <div><div class="big">{{ stats.words_to_98 }}</div>
+      <div class="muted">Wörter bis 98%</div></div>
+  </div>
+  <div class="bar"><span style="width: {{ (stats.coverage*100)|round(0) }}%"></span></div>
+</div>
+
+<p class="muted">Tippe ein Wort an, um es als
+  <span class="w known">kenne&nbsp;ich</span> /
+  <span class="w unknown">kenne&nbsp;ich&nbsp;nicht</span> zu markieren.</p>
+
+<div class="doc">
+  {% for ln in lines %}
+  <div class="doc-line" style="border-left-color: {{ ln.color }}">
+    {% if ln.t_start is not none %}<span class="ts">{{ "%d:%02d"|format(ln.t_start//60, ln.t_start%60) }}</span>{% endif %}
+    {%- for s in ln.segs -%}
+      {%- if s.plain is defined -%}{{ s.plain }}
+      {%- elif s.lid -%}
+        <span class="w {{ 'known' if s.known else 'unknown' }}"
+              data-lid="{{ s.lid }}" title="{{ s.tip }}">{{ s.surface }}</span>
+      {%- else -%}
+        <span class="w known">{{ s.surface }}</span>
+      {%- endif -%}
+    {%- endfor -%}
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

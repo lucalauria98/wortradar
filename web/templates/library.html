@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% set active = 'lib' %}
+{% block title %}Bibliothek · WortRadar{% endblock %}
+{% block body %}
+<div class="topbar">
+  <div class="logo">📡 Wort<small>Radar</small></div>
+  <a href="/logout" class="muted">Abmelden</a>
+</div>
+
+{% if not calibrated %}
+<div class="alert warn">
+  <strong>Noch unkalibriert.</strong> Mach den ~3-Minuten-<a href="/test">Wortschatztest</a>,
+  damit die Prognosen zu deinem Wortschatz passen.
+</div>
+{% else %}
+<p class="muted">Geschätzter Wortschatz: ~{{ "{:,}".format(vocab).replace(",", ".") }} Wortfamilien</p>
+{% endif %}
+
+<h1>Bibliothek</h1>
+
+{% if not docs %}
+  <div class="card center">
+    <p class="muted">Noch nichts importiert.</p>
+    <a class="btn primary" href="/import">➕ Ersten Text importieren</a>
+  </div>
+{% else %}
+  {% for d in docs %}
+  <a class="card tap" href="/doc/{{ d.id }}">
+    <strong>{{ d.icon }} {{ d.title }}</strong>
+    <div class="bar"><span style="width: {{ (d.coverage*100)|round(0) }}%"></span></div>
+    <div class="muted">{{ "%.0f"|format(d.coverage*100) }}% · {{ d.label }}
+      {% if d.words_to_98 > 0 %}· {{ d.words_to_98 }} Wörter bis 98%{% endif %}</div>
+  </a>
+  {% endfor %}
+  <a class="btn primary" href="/import">➕ Neuer Import</a>
+{% endif %}
+{% endblock %}

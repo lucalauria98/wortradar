@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% set show_nav = false %}
+{% block title %}Anmelden · WortRadar{% endblock %}
+{% block body %}
+<div style="margin-top: 8vh">
+  <h1 class="center">📡 WortRadar</h1>
+  <p class="muted center">Verstehen, bevor du anfängst. Melde dich an, um
+    deine Songs, Decks und deinen Lernfortschritt zu speichern.</p>
+
+  {% if error %}<div class="alert err">{{ error }}</div>{% endif %}
+  {% if info %}<div class="alert ok">{{ info }}</div>{% endif %}
+
+  {% if not configured %}
+  <div class="alert warn">Dev-Modus: Login ist nicht konfiguriert –
+    <a href="/">direkt rein</a>.</div>
+  {% endif %}
+
+  <div class="card">
+    <form method="post" action="/login">
+      <label>E-Mail</label>
+      <input type="email" name="email" required autocomplete="email">
+      <label>Passwort</label>
+      <input type="password" name="password" required autocomplete="current-password">
+      <button class="btn primary" type="submit">Anmelden</button>
+    </form>
+  </div>
+
+  <details class="card">
+    <summary>Neu hier? Konto erstellen</summary>
+    <form method="post" action="/register" style="margin-top:10px">
+      <label>E-Mail</label>
+      <input type="email" name="email" required>
+      <label>Passwort (min. 6 Zeichen)</label>
+      <input type="password" name="password" required minlength="6">
+      <button class="btn" type="submit">Konto erstellen</button>
+    </form>
+  </details>
+</div>
+{% endblock %}
