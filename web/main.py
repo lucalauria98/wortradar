@@ -252,47 +252,64 @@ def test_page(request: Request):
     if login_required(request) is None:
         return RedirectResponse("/login", status_code=303)
     test = request.session.get("test")
-    if not test:
+    # "seed" fehlt = alter/kaputter Cookie-State (frühere Version) -> verwerfen,
+    # damit niemand mit einem hängenden Test feststeckt.
+    if not test or "seed" not in test:
+        request.session["test"] = None
         return templates.TemplateResponse(request, "test_start.html", {
-            "request": request, "calibrated": vm.is_calibrated(),
+            "calibrated": vm.is_calibrated(),
             "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None})
-    items, i = test["items"], test["i"]
+    # Items deterministisch aus dem Seed reproduzieren (nicht im Cookie halten!).
+    items = vm.make_test_items(seed=test["seed"])
+    i = test["i"]
     if i < len(items):
         return templates.TemplateResponse(request, "test_item.html", {
-            "request": request, "item": items[i], "i": i, "n": len(items)})
-    # fertig -> auswerten
-    params = vm.fit_curve(test["answers"])
+            "item": items[i], "i": i, "n": len(items)})
+    # fertig -> auswerten. Antworten kommen aus der DB, nicht aus dem Cookie.
+    rows = db.get_test_answers(test["session"])
+    answers = [{"zipf": r["zipf"], "pseudo": bool(r["pseudo"]),
+                "answer": bool(r["answer"])} for r in rows]
+    params = vm.fit_curve(answers)
     vm.save_model(params)
     request.session["test"] = None
     return templates.TemplateResponse(request, "test_done.html", {
-        "request": request, "p": params,
-        "vocab": vm.estimate_vocab_size(params)})
+        "p": params, "vocab": vm.estimate_vocab_size(params)})
 
 
 @app.post("/test/start")
 def test_start(request: Request):
     if login_required(request) is None:
         return RedirectResponse("/login", status_code=303)
-    items = vm.make_test_items()
-    request.session["test"] = {"items": items, "i": 0,
-                               "session": str(uuid.uuid4()), "answers": []}
+    # NUR Seed + Position im Cookie (winzig). Die 48 Wörter werden daraus
+    # reproduziert, die Antworten landen in der DB-Tabelle test_answers.
+    # Verhindert das 4-KB-Cookie-Limit, an dem der Test vorher einfror.
+    request.session["test"] = {
+        "seed": secrets.randbelow(2**31), "i": 0,
+        "session": str(uuid.uuid4())}
+    return RedirectResponse("/test", status_code=303)
+
+
+@app.post("/test/cancel")
+def test_cancel(request: Request):
+    request.session["test"] = None
     return RedirectResponse("/test", status_code=303)
 
 
 @app.post("/test/answer")
 def test_answer(request: Request, known: str = Form(...)):
     test = request.session.get("test")
-    if not test:
+    if not test or "seed" not in test:
+        request.session["test"] = None
         return RedirectResponse("/test", status_code=303)
     login_required(request)
+    items = vm.make_test_items(seed=test["seed"])
     i = test["i"]
-    it = test["items"][i]
-    known_b = known == "1"
+    if i >= len(items):
+        return RedirectResponse("/test", status_code=303)
+    it = items[i]
     db.save_test_answer(test["session"], it["word"], it["zipf"],
-                        it["pseudo"], known_b)
-    test["answers"].append({"zipf": it["zipf"], "pseudo": it["pseudo"],
-                            "answer": known_b})
-    test["i"] += 1
+                        it["pseudo"], known == "1")
+    test["i"] = i + 1
     request.session["test"] = test
     return RedirectResponse("/test", status_code=303)
 
