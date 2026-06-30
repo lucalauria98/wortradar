@@ -72,3 +72,19 @@ CREATE TABLE IF NOT EXISTS meta (
     value   TEXT,
     PRIMARY KEY (user_id, key)
 );
+
+-- ── Row-Level Security ───────────────────────────────────────────────────────
+-- WICHTIG: ohne RLS kann jeder mit der Projekt-URL + anon-Key die Tabellen
+-- über die Supabase-REST-API lesen/ändern/löschen (Supabase Security Advisor
+-- meldet das als CRITICAL). Die App nutzt die REST-API NICHT, sondern verbindet
+-- sich per psycopg2 als postgres-Rolle (BYPASSRLS) – RLS einzuschalten schließt
+-- also den Fremdzugriff, ohne die App zu beeinträchtigen. Keine Policies nötig:
+-- RLS an + keine Policy = anon/authenticated komplett gesperrt (default deny).
+ALTER TABLE public.documents    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.lines        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.lemmas       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tokens       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.knowledge    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.dictionary   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.test_answers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.meta         ENABLE ROW LEVEL SECURITY;
