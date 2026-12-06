@@ -21,6 +21,10 @@ Zusammenführung abgeschlossen, noch nicht gegen die echte Supabase gestartet.
 3. Wortschatztest „Genau"-Modus (Multiple Choice mit Bedeutung)
 
 # Offene Fragen / bekannte Bugs
+- **Recht (vor jeder Öffnung für andere Nutzer!):** docs/research/recht-und-datenschutz.md. Privat ok. Ab Beta:
+  gemeinsamer Katalog mit Lyrics + Zeilenübersetzungen = öffentliche Zugänglichmachung (🔴). Lösung: Lyrics und
+  line_translations pro Nutzer (RLS), geteilt nur Wörter/Wörterbuch + MusicBrainz-Metadaten; Spotify-Embed-,
+  YouTube- und ytmusicapi-Abrufe nur im Privatbetrieb. Impressum + Datenschutzerklärung nötig.
 - Online-Hosting: Worker-Thread läuft im Web-Prozess; bei mehreren Instanzen nur eine mit Worker starten.
 - `dictionary` (Wörterbuch) ist für alle Nutzer gemeinsam; manuelle Korrekturen gelten für alle.
 - Groq-Tagesbudget ist global, nicht pro Nutzer.

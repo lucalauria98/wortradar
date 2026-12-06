@@ -14,7 +14,7 @@
 | Bereich | Funktionen |
 |---|---|
 | **Texte** (Englisch) | Einfügen oder Datei (TXT, PDF, EPUB, SRT, VTT, LRC) · Abdeckung pro Text und Zeilen-Ampel · Wort antippen oder Passage markieren = „kenne ich nicht“ · Schnell-Quiz für unsichere Wörter · Deck-Liste mit editierbarer Übersetzung · **Unlocks**: mit wie wenigen Wörtern ein Text 98 % erreicht, beste Wörter über alle Texte |
-| **Songs** (Italienisch, weitere vorbereitet) | Song per Suche oder Link (Spotify, Apple Music, YouTube, Deezer; auch ganze Playlists) · Originaltext wird gesucht (LRCLIB, MusicBrainz, YouTube Music) · jedes Wort wird Karteikarte · Übersetzung von Wort, Zeile und festen Ausdrücken im Kontext · Grammatik-Rollen kleiner Wörter · gemeinsamer Katalog: einmal übersetzt, für alle nutzbar |
+| **Songs** (Italienisch, weitere vorbereitet) | Song per Suche oder Link (Spotify, Apple Music, YouTube, Deezer; auch ganze Playlists) · Originaltext wird gesucht (LRCLIB, MusicBrainz, YouTube Music) · jedes Wort wird Karteikarte · Übersetzung von Wort, Zeile und festen Ausdrücken im Kontext · Grammatik-Rollen kleiner Wörter · Katalog: jeder Song wird nur einmal analysiert |
 | **Wortschatztest** | 3-Minuten-Ja/Nein-Test mit Pseudowörtern (Rate-Korrektur) → geschätzte Wortschatzgröße und Prognose für jedes Wort |
 | **Lernen** | FSRS (Anki-Nachfolger) · eine Karte pro Wort über alle Quellen · Lückentext aus der eigenen Zeile · „Im Kontext übersetzen“ auf der Karte |
 | **Mein Lexikon** | Wörter, die ich schon kenne, per Text oder Datei übernehmen (Grundformen, keine Duplikate) · pro Sprache · Export als `knownWords.txt` |
@@ -60,7 +60,7 @@ Mehr: [Architektur](docs/ARCHITEKTUR.md) · [Funktions-Checkliste der Zusammenf�
 | **Drei Apps → eine** (wortradar, SONGS2ANKI, personalLexikon) | Gleicher Kern: Text → Wörter → mit Wortschatz vergleichen → lernen. Ein Login, eine Datenbank, keine doppelte Pflege | Zwei Datenmodelle (Texte, Songs) leben vorerst nebeneinander |
 | **Nutzertrennung in der Datenbank** (RLS + Sitzungsvariable `app.user_id`) | Die Datenbank filtert selbst; ein vergessenes `WHERE user_id` kann keine fremden Daten zeigen. Übernommener SQL-Code blieb fast unverändert | Braucht Session-Pooler statt Transaction-Pooler; eigene App-Rolle ohne BYPASSRLS |
 | **Gemeinsamer Katalog, privater Lernstand** | Ein Song wird einmal analysiert und übersetzt, nicht pro Nutzer: spart LLM-Tokens | Katalogtabellen brauchen klare Regeln, wer was sieht |
-| **Songtexte nur für eigene Sammlungen sichtbar** | Lyrics sind urheberrechtlich geschützt; die App soll kein öffentliches Lyrics-Archiv werden | Jeder sieht nur Songs, die er selbst hinzugefügt hat |
+| **Songs-Bereich ist für private Nutzung gebaut** | Lyrics und Zeilenübersetzungen sind urheberrechtlich geschützt. Privat gedeckt (Privatkopie); jeder sieht nur Songs seiner Sammlungen | Vor einer Beta mit anderen Nutzern: Lyrics und Zeilenübersetzungen pro Nutzer statt im Katalog, Song-Quellen auf MusicBrainz umstellen ([Rechtsrecherche](docs/research/recht-und-datenschutz.md)) |
 | **Nur offene Modelle** (gpt-oss, Qwen; Groq oder Ollama) | Unabhängig von einem Anbieter, lokal betreibbar, Lizenz Apache 2.0 | Etwas schwächer als die besten geschlossenen Modelle |
 | **Wörterbuch vor KI** | Häufige Wörter kosten keine Anfrage; KI nur für Kontext und Lücken | Wörterbuch-Treffer passen manchmal nicht zum Kontext → Knopf „Im Kontext übersetzen“ |
 | **Tokenizer entscheidet, spaCy annotiert nur** | Ein Modellfehler darf nie ein Wort verschlucken; jedes Wort jeder Zeile wird Karte | Eigene Regeln für Apostrophe, Klitika |
@@ -71,6 +71,7 @@ Mehr: [Architektur](docs/ARCHITEKTUR.md) · [Funktions-Checkliste der Zusammenf�
 
 - ✅ Texte, Songs, Wortschatztest, Lernen, Lexikon, Einstellungen in einer App
 - ✅ Supabase mit RLS, Import alter Daten (mit echten Daten geprüft: 20 Songs, 1.965 Karten, Lernstand vollständig)
+- ⏳ Vor Öffnung für andere Nutzer: Lyrics/Zeilenübersetzungen pro Nutzer, Quellen über MusicBrainz, Impressum und Datenschutzerklärung ([Recherche](docs/research/recht-und-datenschutz.md))
 - ⏳ Texte-Bereich mehrsprachig machen (heute Englisch; Songs und Lexikon können schon Italienisch)
 - ⏳ Eine gemeinsame Lernansicht für Text- und Song-Karten
 - ⏳ Wortschatztest „Genau“-Modus (Bedeutung statt Ja/Nein)

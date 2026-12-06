@@ -21,9 +21,11 @@ Welche alte Funktion wo steckt: `docs/FUNKTIONEN.md`. Architektur: `docs/ARCHITE
 
 1. **Keine Funktion der drei Ursprungs-Apps darf verloren gehen** (Nutzer, 06.12.2026).
 2. **Speicher nur Supabase/Postgres** (Nutzer, 06.12.2026). Kein SQLite mehr. Alte Daten: `tools/import_sqlite.py`.
-3. **Urheberrecht:** Songtexte werden automatisch gesucht (Funktion von SONGS2ANKI), aber jeder sieht nur Songs
-   seiner eigenen Sammlungen (`songs/api._song`). Kein öffentliches Lyrics-Verzeichnis, Lyrics nie ins Git.
-   (Früher galt: gar kein automatischer Download – mit der Zusammenführung bewusst geändert.)
+3. **Urheberrecht:** Songtexte werden automatisch gesucht (Funktion von SONGS2ANKI), jeder sieht nur Songs
+   seiner eigenen Sammlungen (`songs/api._song`). Das reicht nur für **private Nutzung**. Vor einer Öffnung für
+   andere: Lyrics + Zeilenübersetzungen pro Nutzer statt im Katalog (siehe docs/research/recht-und-datenschutz.md).
+   Lyrics nie ins Git, auch nicht in Tests. (Früher galt: gar kein automatischer Download – mit der
+   Zusammenführung auf Wunsch des Nutzers geändert.)
 4. **Nur offene KI-Modelle** (Nutzer, 06.12.2026): Groq mit gpt-oss, Ollama lokal, eigener OpenAI-kompatibler
    Anbieter. Keine Gemini/Claude/OpenAI-Modelle.
 5. **Pro Dokument ein Deck**, verfügbar als Liste und als Flip-Übung.
