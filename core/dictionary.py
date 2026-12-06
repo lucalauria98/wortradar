@@ -9,15 +9,17 @@ Drei Quellen, alle optional und kombinierbar:
      Registrierung herunterladbar; TSV-Format)
    Die Datei bleibt lokal; nichts wird hochgeladen.
 
-2. Claude-API (optional): uebersetzt fehlende Woerter im Batch MIT
-   Kontextzeile aus deinem Dokument - dadurch trifft es auch Slang und
-   die im Kontext richtige Bedeutung. Braucht einen eigenen API-Key.
+2. KI mit offenen Modellen (optional): uebersetzt fehlende Woerter im Batch
+   MIT Kontextzeile aus deinem Dokument - dadurch trifft es auch Slang und
+   die im Kontext richtige Bedeutung. Groq (gpt-oss), lokal per Ollama oder
+   ein eigener OpenAI-kompatibler Anbieter.
 
 3. Manuell: jede Uebersetzung ist im Deck direkt editierbar.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 
 import requests
@@ -28,18 +30,16 @@ from . import db
 _ANNOT = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>")
 _PAREN = re.compile(r"\([^)]*\)")
 
-ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
-DEFAULT_MODEL = "claude-haiku-4-5"
 
-# Google Gemini - grosszuegiger kostenloser Tarif, gut fuer Online-Betrieb
-# (ein Server-Key fuer alle Besucher, keine Kreditkarte noetig).
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-GEMINI_DEFAULT_MODEL = "gemini-2.0-flash"
+
+
 
 # Groq - beste kostenlose Limits (schnell, ~30 Anfragen/Min, keine Kreditkarte),
 # OpenAI-kompatible API. Empfohlen fuers Gratis-Modell.
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_DEFAULT_MODEL = "llama-3.3-70b-versatile"
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"      # offene Gewichte, Apache 2.0
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/") + "/v1/chat/completions"
+OLLAMA_DEFAULT_MODEL = "qwen3:8b"                # Apache 2.0, läuft auf 16 GB RAM
 
 # Freie Ding-Liste der TU Chemnitz (GPL) - direkt per Ein-Klick ladbar.
 DING_URL = "https://ftp.tu-chemnitz.de/pub/Local/urz/ding/de-en/de-en.txt.gz"
@@ -185,8 +185,8 @@ def _http_error_message(resp) -> str:
     if code in (401, 403):
         return f"API-Key ungültig oder ohne Berechtigung. {detail}".strip()
     if code == 404:
-        return ("Modell nicht gefunden. In den Einstellungen ein anderes "
-                "probieren, z. B. „gemini-1.5-flash“ oder „gemini-2.0-flash-lite“.")
+        return ("Modell nicht gefunden. In den Einstellungen ein anderes Modell "
+                "eintragen (bei Ollama vorher `ollama pull <modell>`).")
     return f"Fehler {code}: {detail}".strip()
 
 
@@ -208,120 +208,90 @@ def _ai_post(url: str, headers: dict, payload: dict):
     return resp
 
 
-def gemini_translate(words_with_context: list[tuple[str, str]],
-                     api_key: str, model: str = GEMINI_DEFAULT_MODEL) -> dict[str, str]:
-    """Wie llm_translate, aber ueber Google Gemini (kostenloser Tarif)."""
+# ─── KI-Anbieter: nur offene Modelle ─────────────────────────────────────────
+# Alle drei sprechen die OpenAI-kompatible Chat-API, also ein Codepfad:
+#   groq   – gehostet, kostenloser Rahmen, Modell gpt-oss (Apache 2.0)
+#   ollama – lokal auf dem eigenen Rechner (z. B. qwen3, mistral-small; Apache 2.0)
+#   eigen  – beliebiger OpenAI-kompatibler Anbieter offener Modelle
+#            (Mistral, OpenRouter, LM Studio, vLLM …)
+PROVIDERS = {
+    "groq":   {"url": GROQ_URL, "model": GROQ_DEFAULT_MODEL, "label": "Groq (gpt-oss, gehostet)"},
+    "ollama": {"url": OLLAMA_URL, "model": OLLAMA_DEFAULT_MODEL, "label": "Ollama (lokal)"},
+    "eigen":  {"url": "", "model": "", "label": "Eigener Anbieter (OpenAI-kompatibel)"},
+}
+
+
+def chat_translate(words_with_context: list[tuple[str, str]], cfg: dict) -> dict[str, str]:
+    """[(wort, kontextzeile)] -> {wort: deutsch} über den konfigurierten Anbieter."""
     if not words_with_context:
         return {}
-    resp = _ai_post(
-        GEMINI_URL.format(model=model),
-        {"x-goog-api-key": api_key, "content-type": "application/json"},
-        {
-            "contents": [{"parts": [{"text": _translate_prompt(words_with_context)}]}],
-            "generationConfig": {"temperature": 0.2,
-                                 "responseMimeType": "application/json"},
-        },
-    )
+    payload = {
+        "model": cfg["model"],
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "user", "content": _translate_prompt(words_with_context)}],
+    }
+    if cfg["model"].startswith("openai/gpt-oss"):
+        payload["reasoning_effort"] = "low"     # kurze Antworten, weniger Tokens
+    headers = {"content-type": "application/json"}
+    if cfg.get("key"):
+        headers["Authorization"] = f"Bearer {cfg['key']}"
+    resp = _ai_post(cfg["url"], headers, payload)
     data = resp.json()
-    text = "".join(
-        p.get("text", "")
-        for cand in data.get("candidates", [])
-        for p in cand.get("content", {}).get("parts", [])
-    )
+    text = data.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
     out = _parse_json_object(text)
     if out:
         db.dict_store(out, "llm")
     return out
 
 
-def groq_translate(words_with_context: list[tuple[str, str]],
-                   api_key: str, model: str = GROQ_DEFAULT_MODEL) -> dict[str, str]:
-    """Wie llm_translate, aber ueber Groq (OpenAI-kompatibel, beste Gratis-Limits)."""
-    if not words_with_context:
-        return {}
-    resp = _ai_post(
-        GROQ_URL,
-        {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
-        {
-            "model": model,
-            "temperature": 0.2,
-            "response_format": {"type": "json_object"},
-            "messages": [{"role": "user",
-                          "content": _translate_prompt(words_with_context)}],
-        },
-    )
-    data = resp.json()
-    text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-    out = _parse_json_object(text)
-    if out:
-        db.dict_store(out, "llm")
-    return out
+def custom_ai_allowed() -> bool:
+    """Eigene KI-Adressen (Ollama, eigener Server) nur lokal ohne Login oder mit
+    WORTRADAR_ALLOW_CUSTOM_AI=1. Sonst könnte ein Nutzer den Server Anfragen an
+    interne Adressen schicken lassen."""
+    from . import auth  # noqa: PLC0415
+    return os.environ.get("WORTRADAR_ALLOW_CUSTOM_AI") == "1" or not auth.is_configured()
 
 
-def llm_translate(words_with_context: list[tuple[str, str]],
-                  api_key: str, model: str = DEFAULT_MODEL) -> dict[str, str]:
-    """Uebersetzt [(wort, kontextzeile)] -> {wort: deutsch} ueber Claude.
-
-    Kontextzeile stammt aus dem Dokument des Nutzers (eine Zeile) und sorgt
-    dafuer, dass Slang und Mehrdeutigkeiten richtig getroffen werden.
-    """
-    if not words_with_context:
-        return {}
-    resp = _ai_post(
-        ANTHROPIC_URL,
-        {
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-        {
-            "model": model,
-            "max_tokens": 2000,
-            "messages": [{"role": "user",
-                          "content": _translate_prompt(words_with_context)}],
-        },
-    )
-    data = resp.json()
-    text = "".join(b.get("text", "") for b in data.get("content", [])
-                   if b.get("type") == "text")
-    out = _parse_json_object(text)
-    if out:
-        db.dict_store(out, "llm")
-    return out
-
-
-# Provider-Konfiguration: liest Key/Modell aus meta-Tabelle ODER (fuer das
-# Online-Deployment) aus Umgebungsvariablen GROQ_API_KEY / GEMINI_API_KEY /
-# ANTHROPIC_API_KEY. So braucht im Online-Betrieb kein Besucher einen Account.
-# Reihenfolge = Vorrang: Groq (beste Gratis-Limits) > Gemini > Claude.
 def get_ai_config() -> dict:
+    """Eigene Einstellung des Nutzers (meta) vor Server-Umgebung.
+
+    Umgebung: GROQ_API_KEY · OLLAMA_URL (bzw. WORTRADAR_OLLAMA=1) · AI_URL + AI_KEY + AI_MODEL
+    """
     import os
+    prov = (db.meta_get("ai_provider") or "").strip()
+    if prov in ("ollama", "eigen") and not custom_ai_allowed():
+        prov = ""          # online: keine frei wählbaren Adressen (Schutz vor SSRF)
+    if prov in PROVIDERS:
+        base = PROVIDERS[prov]
+        url = base["url"] if prov == "groq" else (db.meta_get("ai_url") or base["url"])
+        cfg = {"provider": prov,
+               "url": url.strip(),
+               "key": (db.meta_get("ai_key") or "").strip(),
+               "model": (db.meta_get("ai_model") or base["model"]).strip()}
+        if prov == "groq" and not cfg["key"]:
+            cfg["key"] = os.environ.get("GROQ_API_KEY", "").strip()
+        if cfg["url"] and cfg["model"] and (cfg["key"] or prov != "groq"):
+            return cfg
     groq_key = (db.meta_get("groq_key") or os.environ.get("GROQ_API_KEY") or "").strip()
-    gem_key = (db.meta_get("gemini_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
-    cla_key = (db.meta_get("api_key") or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     if groq_key:
-        return {"provider": "groq", "key": groq_key,
-                "model": db.meta_get("groq_model") or GROQ_DEFAULT_MODEL}
-    if gem_key:
-        return {"provider": "gemini", "key": gem_key,
-                "model": db.meta_get("gemini_model") or GEMINI_DEFAULT_MODEL}
-    if cla_key:
-        return {"provider": "claude", "key": cla_key,
-                "model": db.meta_get("api_model") or DEFAULT_MODEL}
-    return {"provider": None, "key": "", "model": ""}
+        return {"provider": "groq", "url": GROQ_URL, "key": groq_key,
+                "model": db.meta_get("groq_model") or os.environ.get("GROQ_MODEL") or GROQ_DEFAULT_MODEL}
+    if os.environ.get("AI_URL") and os.environ.get("AI_MODEL"):
+        return {"provider": "eigen", "url": os.environ["AI_URL"], "key": os.environ.get("AI_KEY", ""),
+                "model": os.environ["AI_MODEL"]}
+    if os.environ.get("OLLAMA_URL") or os.environ.get("WORTRADAR_OLLAMA") == "1":
+        return {"provider": "ollama", "url": OLLAMA_URL, "key": "",
+                "model": os.environ.get("OLLAMA_MODEL") or OLLAMA_DEFAULT_MODEL}
+    return {"provider": None, "url": "", "key": "", "model": ""}
 
 
 def ai_translate(words_with_context: list[tuple[str, str]],
                  cfg: dict | None = None) -> dict[str, str]:
-    """Dispatcher: nutzt den konfigurierten KI-Anbieter (Groq bevorzugt)."""
     cfg = cfg or get_ai_config()
-    if cfg["provider"] == "groq":
-        return groq_translate(words_with_context, cfg["key"], cfg["model"])
-    if cfg["provider"] == "gemini":
-        return gemini_translate(words_with_context, cfg["key"], cfg["model"])
-    if cfg["provider"] == "claude":
-        return llm_translate(words_with_context, cfg["key"], cfg["model"])
-    return {}
+    if not cfg["provider"]:
+        return {}
+    return chat_translate(words_with_context, cfg)
 
 
 def context_translate(word: str, context: str) -> str | None:
@@ -341,8 +311,8 @@ def ai_retranslate(words_with_context: list[tuple[str, str]]) -> tuple[int, str 
     Eine Anfrage pro 40 Woerter, bleibt damit im kostenlosen Ratenlimit."""
     cfg = get_ai_config()
     if not cfg["provider"]:
-        return 0, ("Keine KI konfiguriert - kostenlosen Gemini-Key in den "
-                   "Einstellungen hinterlegen.")
+        return 0, ("Keine KI konfiguriert – in den Einstellungen Groq, Ollama "
+                   "oder einen eigenen Anbieter eintragen.")
     n = 0
     try:
         for i in range(0, len(words_with_context), 40):
@@ -419,7 +389,7 @@ def mymemory_translate(words: list[str]) -> tuple[dict[str, str], bool]:
 def translate_missing(rows: list[dict], context_of: dict[str, str]) -> dict:
     """Fuellt fehlende Uebersetzungen der Reihe nach auf:
       1. Offline-Woerterbuch (gratis, sofort, deckt das meiste)
-      2. KI (Gemini/Claude) - KONTEXTBEWUSST, loest 'country lane'->'Landstrasse'
+      2. KI (offene Modelle) - KONTEXTBEWUSST, loest 'country lane'->'Landstrasse'
       3. MyMemory nur als Fallback, falls keine KI konfiguriert ist
 
     rows: [{lemma, translation}]; liefert
@@ -456,8 +426,8 @@ def translate_missing(rows: list[dict], context_of: dict[str, str]) -> dict:
             still = [w for w in still if w not in mm]
             if still and quota_hit:
                 res["error"] = ("MyMemory-Tageslimit erreicht. Fuer bessere, "
-                                "kontextgenaue Uebersetzungen einen kostenlosen "
-                                "Gemini-Key in den Einstellungen hinterlegen.")
+                                "kontextgenaue Uebersetzungen in den Einstellungen "
+                                "Groq oder ein lokales Ollama-Modell eintragen.")
         except Exception:  # noqa: BLE001
             pass
 

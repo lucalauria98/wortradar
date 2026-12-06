@@ -1,0 +1,1 @@
+{% if flash %}<div class="alert {{ 'warn' if flash.kind == 'warn' else 'ok' }}">{{ flash.text }}</div>{% endif %}

@@ -1,22 +1,37 @@
-# WortRadar - Abhaengigkeiten
-# Installation:  pip install -r requirements.txt
-# Danach einmalig (beste Lemma-Qualitaet):  python -m spacy download en_core_web_sm
-streamlit>=1.40
+# WortRadar – Abhängigkeiten
+#   pip install -r requirements.txt
+#   python -m spacy download en_core_web_sm      # Englisch (Texte, Lexikon)
+#   python -m spacy download it_core_news_lg     # Italienisch (Songs, Lexikon)
+
+# Web
+fastapi>=0.115
+uvicorn[standard]>=0.30
+jinja2>=3.1
+python-multipart>=0.0.9
+itsdangerous>=2.1
+
+# Datenbank & Login (Supabase)
+psycopg2-binary>=2.9
+supabase>=2.0
+
+# Sprache
 spacy>=3.7
+spacy-lookups-data
 wordfreq>=3.0
 lemminflect>=0.2.3
-fsrs>=6.0,<7
+lingua-language-detector
 pymupdf>=1.24
 scipy>=1.11
 numpy>=1.26
-pandas>=2.0
-requests>=2.31
-supabase>=2.0          # Login/Auth (nur online noetig; lokal optional)
-psycopg2-binary>=2.9   # direkter Postgres-Zugriff (Supabase) fuer die Daten
 
-# Neues mobiles Web-Frontend (web/main.py) - ersetzt schrittweise Streamlit:
-fastapi>=0.115         # HTTP-/Routing-Schicht
-uvicorn[standard]>=0.30  # ASGI-Server
-jinja2>=3.1            # HTML-Templates
-python-multipart>=0.0.9  # Datei-Uploads / Formulare
-itsdangerous>=2.1      # signierte Session-Cookies (Starlette SessionMiddleware)
+# Lernen
+fsrs>=6.0,<7
+
+# Netz: Übersetzung, Song-Quellen, Lyrics
+requests>=2.31
+httpx
+yt-dlp
+ytmusicapi
+
+# Tests
+pytest

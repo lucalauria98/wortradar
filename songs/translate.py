@@ -1,0 +1,403 @@
+"""Context translation with a language model, in steps per song.
+
+Provider: Groq (free tier, open models, runs in the cloud) when GROQ_API_KEY is set,
+otherwise a local Ollama model. Set SONGS2ANKI_PROVIDER=ollama to force local.
+
+1. Lines: the whole song goes in at once, so a sentence running over several
+   lines is translated as a sentence ("Rivedo ancora il treno / Allontanarsi"
+   -> "Ich sehe den Zug immer noch / wegfahren"). Repeated lines only once.
+2. Words: a few lines per call, each with its line translation and its fixed
+   token list; the model returns exactly one {token, meaning} per token. The
+   echoed token is checked against the real one, so a shifted answer is caught.
+   Dictionary forms come from a lookup table (textproc), not from the model.
+
+The model never decides which words exist, it only translates. Every call is
+cached, so choruses, re-runs and interrupted runs cost nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+
+import httpx
+
+from . import config, db
+from .textproc import LANGS, fold
+
+config.load_env()
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+PROVIDER = os.environ.get("SONGS2ANKI_PROVIDER") or ("groq" if GROQ_API_KEY else "ollama")
+MODEL = (
+    os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+    if PROVIDER == "groq"
+    else os.environ.get("OLLAMA_MODEL") or os.environ.get("SONGS2ANKI_MODEL", "qwen3:8b")
+)
+# Groq's free limits count per model: word meanings (most of the work, needs the best quality) use
+# MODEL, line translations and expressions a second free model – twice the tokens per minute.
+# (gpt-oss-20b was tried and translated Italian lines clearly worse; qwen3.8-27b matches gpt-oss-120b there)
+FAST_MODEL = os.environ.get("GROQ_FAST_MODEL", "qwen/qwen3.8-27b") if PROVIDER == "groq" else MODEL
+# Expressions stay on MODEL: Qwen returned none at all for them (tested on "Tornerò"/"Sarà perché ti amo").
+MODEL_FOR = {"words": MODEL, "lines": FAST_MODEL, "phrases": MODEL}
+# Free-tier lock: stop at 90 % of Groq's free daily limits (gpt-oss-120b: 200K tokens, 1K requests).
+# Nothing is ever charged without a payment method at Groq; this also keeps us clear of the limits.
+DAILY_TOKENS = int(os.environ.get("GROQ_DAILY_TOKENS", "180000"))
+DAILY_REQUESTS = int(os.environ.get("GROQ_DAILY_REQUESTS", "900"))
+PROMPT_VERSION = {"lines": "4", "words": "7", "phrases": "4"}
+LINES_PER_CALL = 40   # step 1
+WORD_LINES_PER_CALL = 12  # step 2: bigger chunks = the instructions are sent less often
+
+LANG_NAMES_EN = {"it": "Italian", "es": "Spanish", "en": "English", "de": "German", "fr": "French", "pt": "Portuguese"}
+
+LINES_PROMPT = """Translate these {src} song lyrics into natural {tgt}, line by line.
+Sentences often continue over several lines: translate each line so it reads correctly as part of
+its sentence, but only render the content of that line. Some lines may be in another language;
+translate them too. Return exactly one {tgt} translation per numbered line, without the numbers.
+
+Song: "{song}"{artist}
+
+Whole song for context:
+{lyrics}
+
+Lines to translate:
+{numbered}"""
+
+WORDS_PROMPT = """You explain song lyrics word by word to a {tgt} speaker.
+For each numbered line, return one [token, meaning] pair per token (same order, same count).
+meaning is the {TGT} meaning of that token in exactly this line, short. Only {tgt}, never another language.
+If pronouns are attached to the token (Italian stringimi, allontanarsi, amarti), include them in the
+meaning ("umarme mich", "sich entfernen", "dich lieben").
+
+{items}"""
+
+
+PHRASES_PROMPT = """Find fixed {src} multi-word expressions and idioms in these song lines: word groups whose
+meaning a learner cannot get by translating the words one by one (e.g. prepositional phrases like
+"a causa di", verb idioms, set phrases). Ordinary word combinations are NOT expressions.
+Return a list of {{"line": line number, "expression": exact words as they appear in the line,
+"meaning": meaning in {tgt}}}. Write every meaning in {TGT}, never in English or another language.
+Most lines have none; return an empty list if there are none.
+
+{numbered}"""
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+OllamaError = LLMError  # old name
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def usage_today(model: str = MODEL) -> tuple[int, int]:
+    """(requests, tokens) used today with a cloud model."""
+    row = db.connect().execute(
+        "SELECT requests, tokens FROM llm_usage WHERE day = ? AND provider = ? AND model = ?",
+        (_today(), PROVIDER, model),
+    ).fetchone()
+    return (row["requests"], row["tokens"]) if row else (0, 0)
+
+
+def _record_usage(tokens: int, model: str = MODEL) -> None:
+    with db.tx() as c:
+        c.execute(
+            "INSERT INTO llm_usage(day, provider, model, requests, tokens) VALUES (?, ?, ?, 1, ?) "
+            "ON CONFLICT(day, provider, model) DO UPDATE SET requests = llm_usage.requests + 1, tokens = llm_usage.tokens + excluded.tokens",
+            (_today(), PROVIDER, model, tokens),
+        )
+
+
+def budget_exhausted(model: str | None = None) -> bool:
+    """Free-tier lock; without a model: is any of the models we need used up?"""
+    for m in [model] if model else sorted(set(MODEL_FOR.values())):
+        requests, tokens = usage_today(m)
+        if tokens >= DAILY_TOKENS or requests >= DAILY_REQUESTS:
+            return True
+    return False
+
+
+def llm_available() -> tuple[bool, str]:
+    """(ok, label or problem) for the status bar; cheap, called every few seconds."""
+    if PROVIDER == "groq":
+        if not GROQ_API_KEY:
+            return False, "GROQ_API_KEY fehlt (.env)"
+        used = " · ".join(f"{m.split('/')[-1]} {usage_today(m)[1]:,}" for m in sorted(set(MODEL_FOR.values())))
+        used = f"{used} / {DAILY_TOKENS:,} Tokens".replace(",", ".")
+        if budget_exhausted():
+            return False, f"Kostenloser Tagesrahmen aufgebraucht ({used}) – morgen geht es weiter"
+        return True, f"Groq heute: {used}"
+    try:
+        r = httpx.get(f"{OLLAMA_URL}/api/tags", timeout=3)
+        names = [m["name"] for m in r.json().get("models", [])]
+    except Exception:
+        return False, "Ollama läuft nicht (ollama serve starten)"
+    if MODEL not in names and f"{MODEL}:latest" not in names:
+        return False, f"Modell {MODEL} fehlt (ollama pull {MODEL})"
+    return True, f"Ollama · {MODEL}"
+
+
+ollama_available = llm_available  # old name
+
+
+def _name(lang: str) -> str:
+    return LANG_NAMES_EN.get(lang, lang)
+
+
+def _chat(prompt: str, schema: dict, kind: str = "words", max_tokens: int = 4096, timeout: float = 600) -> dict:
+    """One cached structured-output call; max_tokens stops runaway answers."""
+    key = hashlib.sha256(
+        f"{PROMPT_VERSION[kind]}|{PROVIDER}:{MODEL_FOR.get(kind, MODEL)}|{json.dumps(schema)}|{prompt}".encode()
+    ).hexdigest()
+    row = db.connect().execute("SELECT response FROM translation_cache WHERE key = ?", (key,)).fetchone()
+    if row:
+        return json.loads(row["response"])
+    if PROVIDER == "groq":
+        result = _groq(prompt, schema, max_tokens, timeout, model=MODEL_FOR.get(kind, MODEL))
+    else:
+        result = _ollama(prompt, schema, max_tokens, timeout)
+    with db.tx() as c:
+        c.execute(
+            "INSERT INTO translation_cache(key, response, created_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET response = excluded.response, created_at = excluded.created_at",
+            (key, json.dumps(result, ensure_ascii=False), db.now()),
+        )
+    return result
+
+
+def _ollama(prompt: str, schema: dict, max_tokens: int, timeout: float) -> dict:
+    try:
+        r = httpx.post(
+            f"{OLLAMA_URL}/api/chat",
+            json={
+                "model": MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "format": schema,
+                "stream": False,
+                "options": {"temperature": 0, "seed": 1, "num_ctx": 8192, "num_predict": max_tokens},
+            },
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        return json.loads(r.json()["message"]["content"])
+    except (httpx.HTTPError, KeyError, json.JSONDecodeError) as e:
+        raise LLMError(str(e)) from e
+
+
+def strict_schema(schema):
+    """Groq strict mode: every object closed (additionalProperties: false), no item-count limits.
+
+    Our own validation checks the counts afterwards anyway.
+    """
+    if isinstance(schema, dict):
+        out = {k: strict_schema(v) for k, v in schema.items() if k not in ("minItems", "maxItems")}
+        if out.get("type") == "object":
+            out["additionalProperties"] = False
+            out["required"] = list(out.get("properties", {}))
+        return out
+    if isinstance(schema, list):
+        return [strict_schema(v) for v in schema]
+    return schema
+
+
+def _reasoning_off(model: str) -> dict:
+    """As little "thinking" as the model allows: gpt-oss knows low/medium/high, Qwen can switch it off."""
+    if "gpt-oss" in model:
+        return {"reasoning_effort": "low", "include_reasoning": False}
+    if "qwen" in model:
+        return {"reasoning_effort": "none"}
+    return {}
+
+
+def _groq(prompt: str, schema: dict, max_tokens: int, timeout: float, retries: int = 8, model: str = MODEL) -> dict:
+    """OpenAI-compatible call; waits and retries when the free tier's per-minute limit is hit."""
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0,
+        "seed": 1,
+        "max_completion_tokens": max_tokens,
+        **_reasoning_off(model),  # reasoning tokens count against the daily limit
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "answer", "strict": True, "schema": strict_schema(schema)},
+        },
+    }
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
+    for attempt in range(retries):
+        if budget_exhausted(model):  # free-tier lock, checked before every single request
+            raise LLMError("Kostenloser Tagesrahmen aufgebraucht – morgen geht es weiter")
+        try:
+            r = httpx.post(GROQ_URL, json=body, headers=headers, timeout=timeout)
+        except httpx.HTTPError as e:
+            if attempt == retries - 1:
+                raise LLMError(str(e)) from e
+            time.sleep(2 ** attempt)
+            continue
+        if r.status_code == 429:  # per-minute limit: wait as told, then try again
+            if "per day" in r.text or "TPD" in r.text or "RPD" in r.text:
+                raise LLMError("Groq-Tageslimit erreicht – morgen geht es weiter")
+            time.sleep(float(r.headers.get("retry-after") or 10) + 0.5)
+            continue
+        if r.status_code >= 500:
+            time.sleep(2 ** attempt)
+            continue
+        if r.status_code != 200:
+            raise LLMError(f"Groq {r.status_code}: {r.text[:300]}")
+        data = r.json()
+        _record_usage(int((data.get("usage") or {}).get("total_tokens") or 0), model)
+        try:
+            return json.loads(data["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, json.JSONDecodeError) as e:
+            raise LLMError(f"Groq-Antwort unlesbar: {e}") from e
+    raise LLMError("Groq antwortet nicht (zu viele Versuche)")
+
+
+def _string_list(n: int) -> dict:
+    return {
+        "type": "object",
+        "properties": {"lines": {"type": "array", "items": {"type": "string"}, "minItems": n, "maxItems": n}},
+        "required": ["lines"],
+    }
+
+
+# --- step 1: lines ----------------------------------------------------------
+
+
+def translate_lines(
+    lyrics: list[str], distinct: list[str], src: str, tgt: str, song: str = "", artist: str | None = None
+) -> list[str]:
+    """Translations aligned to `distinct`, each made with the whole song as context."""
+    out: list[str] = []
+    for k in range(0, len(distinct), LINES_PER_CALL):
+        chunk = distinct[k:k + LINES_PER_CALL]
+        numbered = "\n".join(f"{i + 1}. {l}" for i, l in enumerate(chunk))
+        whole = lyrics != chunk  # repeats or several chunks: the full song adds context; else it is the same text
+        prompt = LINES_PROMPT.format(
+            src=_name(src), tgt=_name(tgt), song=song, artist=f" by {artist}" if artist else "",
+            lyrics="\n".join(lyrics) if whole else "(same as the numbered lines below)", numbered=numbered,
+        )
+        lines = _chat(prompt, _string_list(len(chunk)), "lines").get("lines", [])
+        if len(lines) != len(chunk):
+            lines = [_single_line(l, src, tgt) for l in chunk]
+        out += [re.sub(r"^\s*\d+[.)]\s*", "", t).strip() for t in lines]
+    return out
+
+
+def _single_line(line: str, src: str, tgt: str) -> str:
+    prompt = f'Translate this {_name(src)} song line into natural {_name(tgt)}: "{line}"'
+    return _chat(prompt, _string_list(1), "lines")["lines"][0]
+
+
+# --- step 3: fixed expressions ----------------------------------------------
+
+
+def find_expressions(lines: list[str], src: str, tgt: str) -> list[list[tuple[str, str]]]:
+    """Per line: (expression, meaning) pairs as proposed by the model, unchecked.
+
+    The caller keeps only expressions whose words stand together in the line. A flat
+    schema keeps constrained decoding fast (nested limited arrays slow Ollama to a crawl).
+    """
+    item = {
+        "type": "object",
+        "properties": {"line": {"type": "integer"}, "expression": {"type": "string"}, "meaning": {"type": "string"}},
+        "required": ["line", "expression", "meaning"],
+    }
+    out: list[list[tuple[str, str]]] = []
+    for k in range(0, len(lines), LINES_PER_CALL):
+        chunk = lines[k:k + LINES_PER_CALL]
+        schema = {"type": "object", "properties": {"expressions": {"type": "array", "items": item}},
+                  "required": ["expressions"]}
+        prompt = PHRASES_PROMPT.format(src=_name(src), tgt=_name(tgt), TGT=_name(tgt).upper(),
+                                       numbered="\n".join(f"{i + 1}. {l}" for i, l in enumerate(chunk)))
+        try:
+            answer = _chat(prompt, schema, "phrases", max_tokens=40 * len(chunk) + 200, timeout=180).get("expressions", [])
+        except LLMError:
+            answer = []  # expressions are a bonus: never block a song because of them
+        per_line: list[list[tuple[str, str]]] = [[] for _ in chunk]
+        for e in answer if isinstance(answer, list) else []:
+            n = e.get("line") if isinstance(e, dict) else None
+            if isinstance(n, int) and 1 <= n <= len(chunk):
+                per_line[n - 1].append((str(e.get("expression", "")).strip(), str(e.get("meaning", "")).strip()))
+        out += per_line
+    return out
+
+
+# --- step 2: words ----------------------------------------------------------
+
+
+def _words_schema(n: int) -> dict:
+    # [token, meaning] pairs: half the output of {"token": …, "meaning": …} objects (the free tier
+    # is limited in tokens per minute); the echoed token still lets us catch a shifted answer
+    entry = {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}
+    return {
+        "type": "object",
+        "properties": {"lines": {"type": "array", "minItems": n, "maxItems": n, "items": {"type": "array", "items": entry}}},
+        "required": ["lines"],
+    }
+
+
+def translate_words(items: list[dict], tgt: str) -> list[list[str]]:
+    """items: [{"line", "lang", "translation", "tokens"}] -> per line, one meaning per token."""
+    results: list[list[str] | None] = []
+    for k in range(0, len(items), WORD_LINES_PER_CALL):
+        chunk = items[k:k + WORD_LINES_PER_CALL]
+        answer = _chat(_words_prompt(chunk, tgt), _words_schema(len(chunk))).get("lines", [])
+        for i, item in enumerate(chunk):
+            words = answer[i] if i < len(answer) else None
+            results.append(_aligned(words, item["tokens"]))
+    # lines the model could not align: retry alone, then token by token
+    for i, item in enumerate(items):
+        if results[i] is None:
+            answer = _chat(_words_prompt([item], tgt), _words_schema(1)).get("lines", [])
+            results[i] = _aligned(answer[0] if answer else None, item["tokens"]) or _token_by_token(item, tgt)
+    return results  # type: ignore[return-value]
+
+
+def _words_prompt(chunk: list[dict], tgt: str) -> str:
+    items = "\n".join(
+        f'{j + 1}. {_name(it["lang"])}: "{it["line"]}"\n'
+        f'   {_name(tgt)}: "{it["translation"]}"\n'
+        f'   tokens: {json.dumps(it["tokens"], ensure_ascii=False)}'
+        for j, it in enumerate(chunk)
+    )
+    return WORDS_PROMPT.format(tgt=_name(tgt), TGT=_name(tgt).upper(), items=items)
+
+
+def _aligned(words, tokens: list[str]) -> list[str] | None:
+    """Meanings if the answer matches the tokens one to one, else None."""
+    if not isinstance(words, list) or len(words) != len(tokens):
+        return None
+    out = []
+    for w, tok in zip(words, tokens):
+        if isinstance(w, dict):  # older cached answers
+            w = [w.get("token", ""), w.get("meaning", "")]
+        if not isinstance(w, list) or len(w) != 2 or fold(str(w[0])).strip() != fold(tok).strip():
+            return None
+        meaning = str(w[1]).strip()
+        if not meaning:
+            return None
+        out.append(meaning)
+    return out
+
+
+def _token_by_token(item: dict, tgt: str) -> list[str]:
+    schema = {"type": "object", "properties": {"meaning": {"type": "string"}}, "required": ["meaning"]}
+    out = []
+    for i, tok in enumerate(item["tokens"]):
+        prompt = (
+            f'In the {_name(item["lang"])} song line "{item["line"]}" ({_name(tgt)}: "{item["translation"]}"), '
+            f'what does token #{i + 1} "{tok}" mean? Short meaning in {_name(tgt)}.'
+        )
+        out.append((_chat(prompt, schema).get("meaning") or "?").strip())
+    return out
+
+
+def target_languages() -> dict[str, str]:
+    return LANGS

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Unlocks · WortRadar{% endblock %}
+{% block body %}
+<div class="topbar"><a href="/" class="muted">← Bibliothek</a></div>
+<h1>🔓 Unlocks</h1>
+{% include "_flash.html" %}
+<p class="muted">Welches Dokument schaltest du mit den wenigsten neuen Vokabeln frei?</p>
+{% if not calibrated %}<div class="alert warn">Noch unkalibriert – erst den <a href="/test">Wortschatztest</a> machen.</div>{% endif %}
+{% for d in docs %}
+  <div class="card">
+    <strong>{{ d.icon }} {{ d.doc.title }}</strong>
+    <div class="bar"><span style="width: {{ (d.s.coverage*100)|round(0) }}%"></span></div>
+    {% if d.s.words_to_98 == 0 %}<div class="muted">✅ freigeschaltet</div>
+    {% else %}
+      <details><summary>{{ d.s.words_to_98 }} Wörter bis 98 % freischalten</summary>
+        <ul class="wordlist">{% for w in d.words %}<li><strong>{{ w.lemma }}</strong> {{ w.translation or '' }} <span class="muted">×{{ w.cnt }}</span></li>{% endfor %}</ul>
+        <form method="post" action="/unlocks/{{ d.doc.id }}/learn"><button class="btn primary">→ Alle ins Lernen aufnehmen</button></form>
+      </details>
+    {% endif %}
+  </div>
+{% else %}
+  <div class="card center"><p class="muted">Importiere zuerst Texte.</p></div>
+{% endfor %}
+<h2>🌍 Beste Investition über alle Dokumente</h2>
+{% if roi %}
+  <p class="muted">Wörter, die in mehreren Dokumenten vorkommen – größter Gewinn pro gelerntem Wort.</p>
+  <table class="deck"><thead><tr><th>Wort</th><th>Dokumente</th><th>Vorkommen</th></tr></thead><tbody>
+  {% for r in roi %}<tr><td>{{ r.lemma }}</td><td>{{ r.docs }}</td><td>{{ r.total_cnt }}</td></tr>{% endfor %}
+  </tbody></table>
+  <form method="post" action="/unlocks/roi"><button class="btn primary">Top 10 ins Lernen aufnehmen</button></form>
+{% else %}<p class="muted">Gerade keine Kandidaten.</p>{% endif %}
+{% endblock %}

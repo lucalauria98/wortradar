@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Deck · {{ doc.title }}{% endblock %}
+{% block body %}
+<div class="topbar"><a href="/doc/{{ doc.id }}" class="muted">← {{ doc.title }}</a>
+  <a class="muted" href="/learn?doc_id={{ doc.id }}">🃏 Lernen</a></div>
+<h1>📋 Deck</h1>
+{% include "_flash.html" %}
+<p class="muted">
+  {% if unsure %}<a href="?unsure=0">Nur sicher unbekannte zeigen</a>{% else %}<a href="?unsure=1">Auch ungetestete, vermutlich unbekannte zeigen</a>{% endif %}
+</p>
+{% if not rows %}
+  <div class="card center"><p>Leeres Deck – du kennst hier (vermutlich) alles. 🎉</p></div>
+{% else %}
+  <div class="row-btns">
+    <form method="post" action="/doc/{{ doc.id }}/deck/fill"><button class="btn" title="Füllt nur leere Felder: Wörterbuch, dann KI im Kontext, sonst MyMemory">📖 Fehlende ergänzen</button></form>
+    {% if ai_on %}<form method="post" action="/doc/{{ doc.id }}/deck/ai"><button class="btn" title="Übersetzt das ganze Deck im Kontext neu">🔄 Alle im Kontext (KI)</button></form>{% endif %}
+    {% if n_new %}<form method="post" action="/doc/{{ doc.id }}/deck/all"><button class="btn">Alle {{ n_new }} ins Deck</button></form>{% endif %}
+  </div>
+  <form method="post" action="/doc/{{ doc.id }}/deck/save">
+    <table class="deck">
+      <thead><tr><th>Wort</th><th>Übersetzung</th><th title="Vorkommen">#</th><th title="Häufigkeit im Englischen (7 = sehr häufig)">Zipf</th><th>Status</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr>
+          <td><strong>{{ r.lemma }}</strong><input type="hidden" name="w_{{ r.lemma_id }}" value="{{ r.lemma }}"></td>
+          <td><input name="tr_{{ r.lemma_id }}" value="{{ r.translation or '' }}">
+              <input type="hidden" name="tro_{{ r.lemma_id }}" value="{{ r.translation or '' }}"></td>
+          <td>{{ r.cnt }}</td><td>{{ "%.1f"|format(r.zipf or 0) }}</td>
+          <td><select name="st_{{ r.lemma_id }}">
+              {% for k, v in statuses.items() %}<option value="{{ k or '' }}" {{ 'selected' if k == r.status }}>{{ v }}</option>{% endfor %}
+            </select>
+            <input type="hidden" name="sto_{{ r.lemma_id }}" value="{{ r.status or '' }}"></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <button class="btn primary">Änderungen speichern</button>
+  </form>
+{% endif %}
+{% endblock %}

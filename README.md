@@ -1,159 +1,80 @@
 # 📡 WortRadar
 
-**Verstehen, bevor du anfängst.** WortRadar analysiert englische Songtexte,
-Blogposts, Untertitel und Bücher, vergleicht sie mit *deinem* Wortschatz und
-sagt dir vorher: *„Diese Zeile wirst du verstehen, diese nicht — und das sind
-die 12 Vokabeln, mit denen du den Song freischaltest."*
+**Verstehen, bevor du anfängst.** WortRadar zerlegt Texte und Songs in Wörter, gleicht sie mit *deinem* Wortschatz ab und sagt dir vorher: *„Diese Zeile verstehst du, diese nicht – und das sind die 12 Vokabeln, mit denen du den Song freischaltest.“* Die fehlenden Wörter lernst du mit Spaced Repetition (FSRS), übersetzt im Kontext der jeweiligen Zeile.
 
-Pro Dokument entsteht automatisch ein **Vokabel-Deck** (als Liste und als
-Flip-Übung mit Spaced Repetition). Nur **Englisch → Deutsch**.
+> **Problem:** Vokabel-Apps üben Listen, die mit dem, was ich lesen oder hören will, nichts zu tun haben.
+> **Lösung:** Der eigene Stoff (Songs, Bücher, Untertitel) bestimmt, was gelernt wird – und die App rechnet aus, wie wenig dafür nötig ist.
 
----
+`Python` · `FastAPI` · `PostgreSQL/Supabase mit Row Level Security` · `spaCy` · `FSRS` · `offene LLMs (gpt-oss, Qwen) über Groq oder Ollama` · `Vanilla JS` · `83 Tests`
 
-## Schnellstart (Windows, Command Prompt)
+<!-- Screenshots: docs/screenshots/*.png -->
 
-```bat
-cd wortradar
-python -m pip install -r requirements.txt
-python -m spacy download en_core_web_sm
-python -m streamlit run app.py
-```
+## Was die App kann
 
-Der Browser öffnet sich automatisch (sonst: http://localhost:8501).
-
-## Online stellen (Streamlit Community Cloud)
-
-1. Repo zu GitHub pushen, auf [share.streamlit.io](https://share.streamlit.io)
-   ein neues App-Deployment auf `app.py` anlegen.
-2. Unter **App → Settings → Secrets** hinterlegen, z. B.:
-   ```toml
-   GROQ_API_KEY = "gsk_…"          # ein Server-Key für alle Besucher
-   SUPABASE_URL = "https://xxxx.supabase.co"
-   SUPABASE_ANON_KEY = "eyJ…"      # aktiviert den Login
-   ```
-   `app.py` spiegelt Secrets automatisch in Umgebungsvariablen.
-   - **KI:** ein Server-Key nutzt alle Besucher (Vorrang Groq > Gemini > Claude;
-     auch `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` möglich).
-   - **Login:** Sobald `SUPABASE_URL` + `SUPABASE_ANON_KEY` gesetzt sind, ist der
-     Login aktiv. Ohne sie läuft die App im Einzelnutzer-Modus (gut für lokal).
-3. Kostenlosen Groq-Key: https://console.groq.com/keys ·
-   Supabase-Projekt + Keys: https://supabase.com (Project Settings → API).
-   Tipp: In Supabase unter *Authentication → Providers → Email* die
-   E-Mail-Bestätigung für den Start optional deaktivieren (sofortiger Login).
-
-> **Datenhaltung:** `data/wortradar.db` liegt lokal und ist auf der kostenlosen
-> Streamlit-Cloud **flüchtig** (wird bei Neustart/Redeploy zurückgesetzt). Für
-> dauerhaften Nutzerdaten-Speicher später eine gehostete DB (z. B. Postgres/
-> Supabase) anbinden — fürs erste Ausprobieren reicht SQLite.
-
-> **Hinweis:** Ohne das spaCy-Modell läuft die App trotzdem — dann mit einem
-> einfacheren Fallback-Lemmatisierer (lemminflect). Für die beste Qualität
-> das Modell installieren und die App neu starten.
-
-## Die ersten 10 Minuten
-
-1. **🧪 Wortschatztest** machen (~3 Minuten, Ja/Nein-Klicks). Daraus wird
-   eine persönliche Kenn-Wahrscheinlichkeit für *jedes* englische Wort
-   geschätzt. Achtung: erfundene Wörter sind dabei — ehrlich bleiben!
-2. **📖 Wörterbuch laden** (einmalig, optional aber empfohlen):
-   `https://ftp.tu-chemnitz.de/pub/Local/urz/ding/de-en/de-en.txt.gz`
-   herunterladen und unter *Einstellungen* hochladen (die `.gz` direkt,
-   kein Entpacken nötig). ~Hunderttausende freie Einträge (GPL).
-3. **📚 Importieren:** Text einfügen oder Datei hochladen — zum Ausprobieren
-   liegen in `examples/` ein selbstgeschriebener Demo-Song (`.lrc` mit
-   Zeitstempeln) und ein Blogpost.
-4. Im Dokument: **Text** (eingefärbte Prognose), **Schnell-Quiz** (macht die
-   Prognose scharf), **Deck-Liste**, **Deck-Lernen** (Flip-Karten).
-5. **🔓 Unlocks** zeigt, welches Dokument du mit den wenigsten neuen
-   Vokabeln auf 98 % Verständnis bringst.
-
-## Was bedeuten die Farben?
-
-| Anzeige | Bedeutung |
+| Bereich | Funktionen |
 |---|---|
-| 🟢 Zeilenrand | Zeile verstehst du sehr wahrscheinlich komplett |
-| 🟡 Zeilenrand | vermutlich ~1 unbekanntes Wort |
-| 🔴 Zeilenrand | mehrere unbekannte Wörter |
-| <span style="color:#ff5d5d">rotes Wort</span> | kennst du sehr wahrscheinlich nicht |
-| <span style="color:#ffb454">gelbes Wort</span> | unsicher — das Schnell-Quiz klärt es |
-| <span style="color:#4cc2ff">blaues Wort</span> | gerade im Lernen |
+| **Texte** (Englisch) | Einfügen oder Datei (TXT, PDF, EPUB, SRT, VTT, LRC) · Abdeckung pro Text und Zeilen-Ampel · Wort antippen oder Passage markieren = „kenne ich nicht“ · Schnell-Quiz für unsichere Wörter · Deck-Liste mit editierbarer Übersetzung · **Unlocks**: mit wie wenigen Wörtern ein Text 98 % erreicht, beste Wörter über alle Texte |
+| **Songs** (Italienisch, weitere vorbereitet) | Song per Suche oder Link (Spotify, Apple Music, YouTube, Deezer; auch ganze Playlists) · Originaltext wird gesucht (LRCLIB, MusicBrainz, YouTube Music) · jedes Wort wird Karteikarte · Übersetzung von Wort, Zeile und festen Ausdrücken im Kontext · Grammatik-Rollen kleiner Wörter · gemeinsamer Katalog: einmal übersetzt, für alle nutzbar |
+| **Wortschatztest** | 3-Minuten-Ja/Nein-Test mit Pseudowörtern (Rate-Korrektur) → geschätzte Wortschatzgröße und Prognose für jedes Wort |
+| **Lernen** | FSRS (Anki-Nachfolger) · eine Karte pro Wort über alle Quellen · Lückentext aus der eigenen Zeile · „Im Kontext übersetzen“ auf der Karte |
+| **Mein Lexikon** | Wörter, die ich schon kenne, per Text oder Datei übernehmen (Grundformen, keine Duplikate) · pro Sprache · Export als `knownWords.txt` |
+| **Übersetzung** | Offline-Wörterbuch (Ding, GPL) → offenes LLM im Kontext → MyMemory als Notlösung · nur offene Modelle: Groq (gpt-oss), lokal per Ollama oder eigener OpenAI-kompatibler Anbieter |
 
-**Coverage-Schwellen** (aus der Lexical-Coverage-Forschung, u. a. Paul
-Nation): ab **98 %** liest/hört sich ein Text komfortabel, ab **95 %**
-machbar, darunter frustrierend. Genau dahin optimiert die Unlock-Mechanik.
+## Schnellstart
 
-## Übersetzungen — der Reihe nach
-
-1. **Offline-Wörterbuch** (freie Ding-Liste, **Ein-Klick-Download** unter
-   *Einstellungen*) — gratis, lokal, deckt das meiste ab. Sobald geladen,
-   erscheinen Übersetzungen im Deck **automatisch**. *Empfohlen, Hauptquelle.*
-2. **KI im Kontext** (optional): übersetzt mehrdeutige Wörter **mit der
-   Songzeile als Kontext** — löst z. B. *„country lane → Landstraße"* statt
-   „Gasse". Empfohlen: **Google Gemini Flash** (kostenloser Tarif, keine
-   Kreditkarte) — ideal fürs Online-Stellen, da ein Server-Key für alle
-   Besucher reicht. Alternativ Claude. Key unter *Einstellungen* oder per
-   Umgebungsvariable `GEMINI_API_KEY` / `ANTHROPIC_API_KEY`.
-3. **MyMemory** (gratis, kein Account): Fallback, wenn keine KI hinterlegt ist.
-   Ohne Kontext, bei Einzelwörtern weniger treffsicher.
-4. **Manuell:** jede Übersetzung ist im Deck/auf der Lernkarte direkt editierbar.
-
-Im Deck arbeitet **„📖 Übersetzungen ergänzen"** diese Quellen ab; auf jeder
-Lernkarte korrigiert **„🔄 Im Kontext übersetzen"** eine unpassende Bedeutung.
-
-## Design-Entscheidung: kein automatischer Lyrics-Download
-
-WortRadar lädt **bewusst keine** Songtexte oder Buchinhalte aus dem
-Internet. Songtexte sind urheberrechtlich geschützt; automatisches Abrufen
-und Speichern wäre rechtlich heikel. Stattdessen gilt das „LingQ-Prinzip":
-**du bringst Inhalte mit, die du besitzt** (gekaufte Songs mit `.lrc`-Datei,
-eigene E-Books/PDFs, kopierte Artikel) — per Copy-Paste oder Datei-Upload.
-Alles bleibt lokal in `data/wortradar.db`. Nichts wird hochgeladen
-(einzige Ausnahme: die optionale Claude-Übersetzung sendet einzelne Wörter
-plus eine Kontextzeile an die Anthropic-API).
-
-## Wie funktioniert die Prognose? (Kurzfassung)
-
-- **Lemmatisierung:** jedes Wort wird auf seine Grundform reduziert
-  (*singing → sing*), via spaCy (oder lemminflect-Fallback).
-- **Frequenz-Prior:** aus dem Wortschatztest wird eine logistische Kurve
-  `P(bekannt | Zipf-Häufigkeit)` gefittet — inklusive Rate-Korrektur über
-  Pseudowörter (Ansatz wie bei LexTALE).
-- **Explizites Wissen schlägt Prior:** jede Quiz-Antwort und jede Lernkarte
-  überschreibt die Schätzung für genau dieses Wort.
-- **Coverage** = erwarteter Anteil verstandener Wörter; Funktionswörter
-  (the, of, …) und Eigennamen zählen als bekannt.
-- **Spaced Repetition:** FSRS v6 (moderner Anki-Nachfolger). Eine Vokabel =
-  eine Karte über alle Dokumente; ab 21 Tagen Stabilität gilt sie als
-  dauerhaft *bekannt* und verbessert sofort die Coverage aller Texte.
-
-## Projektstruktur
-
-```
-wortradar/
-├── app.py                 Streamlit-Oberfläche (Deutsch)
-├── core/
-│   ├── db.py              SQLite-Schema & Zugriff
-│   ├── nlp.py             spaCy-/Fallback-Engine, Funktionswörter
-│   ├── importers.py       TXT/MD/LRC/SRT/VTT/PDF/EPUB + Copy-Paste
-│   ├── pipeline.py        Import → NLP → Datenbank
-│   ├── vocab_model.py     Wortschatztest, logistischer Fit, p_known
-│   ├── coverage.py        Coverage, Zeilen-Ampel, Unlocks, ROI
-│   ├── srs.py             FSRS-Wrapper (Lernkarten)
-│   ├── dictionary.py      Ding-/dict.cc-Import, Claude-Übersetzung
-│   └── pseudowords.py     verifizierte Pseudowörter für den Test
-├── examples/              freie Beispieldateien (Song .lrc, Blogpost)
-├── data/                  entsteht zur Laufzeit (wortradar.db)
-└── requirements.txt
+```bash
+git clone https://github.com/lucalauria98/wortradar.git && cd wortradar
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m spacy download en_core_web_sm && python -m spacy download it_core_news_lg
+cp .env.example .env          # DATABASE_URL (Supabase) eintragen, optional GROQ_API_KEY
+uvicorn web.main:app --reload # http://localhost:8000
 ```
 
-## Bekannte Grenzen des Prototyps
+Ohne `SUPABASE_URL`/`SUPABASE_ANON_KEY` läuft die App ohne Login als ein Nutzer. Das Datenbankschema legt die App beim Start selbst an (`supabase/migrations`).
 
-- Nur Englisch→Deutsch (bewusst — Mehrsprachigkeit wäre eine `lang`-Spalte
-  plus weitere spaCy-Modelle, ist aber für später vorgesehen).
-- Mehrwort-Ausdrücke (*give up*, *look forward to*) werden als Einzelwörter
-  behandelt.
-- Die Wortschatz-Schätzung ist eine grobe, ehrliche Näherung — sie wird mit
-  jedem Quiz und jeder Lernkarte präziser.
-- Sehr große Bücher (>100k Wörter) brauchen beim Import etwas Geduld.
+**Alte lokale Daten übernehmen** (SQLite aus wortradar bzw. SONGS2ANKI):
+```bash
+python -m tools.import_sqlite --user <supabase-user-id> --songs pfad/songs2anki.db --texte pfad/wortradar.db
+```
 
-Viel Spaß beim Freischalten! 🔓
+## Aufbau
+
+```
+core/       Texte: Import, NLP (spaCy), Wortschatzmodell, Abdeckung, FSRS, Wörterbuch + KI
+            pg.py: gemeinsame Postgres-Schicht, Nutzerkontext für Row Level Security
+songs/      Songs: Quellen, Lyrics, Tokenizer, Kontext-Übersetzung, Worker, JSON-API, Oberfläche
+lexikon/    Mein Lexikon
+web/        FastAPI-App: Seiten (Jinja), bindet /songs ein, gemeinsamer Login
+supabase/   SQL-Migrationen inkl. Rollen und RLS-Policies
+tools/      Import alter SQLite-Daten
+tests/      83 Tests gegen echtes Postgres
+```
+
+Mehr: [Architektur](docs/ARCHITEKTUR.md) · [Funktions-Checkliste der Zusammenführung](docs/FUNKTIONEN.md) · [Entwickeln & Testen](docs/ENTWICKLUNG.md)
+
+## Entscheidungen
+
+| Entscheidung | Warum | Preis dafür |
+|---|---|---|
+| **Drei Apps → eine** (wortradar, SONGS2ANKI, personalLexikon) | Gleicher Kern: Text → Wörter → mit Wortschatz vergleichen → lernen. Ein Login, eine Datenbank, keine doppelte Pflege | Zwei Datenmodelle (Texte, Songs) leben vorerst nebeneinander |
+| **Nutzertrennung in der Datenbank** (RLS + Sitzungsvariable `app.user_id`) | Die Datenbank filtert selbst; ein vergessenes `WHERE user_id` kann keine fremden Daten zeigen. Übernommener SQL-Code blieb fast unverändert | Braucht Session-Pooler statt Transaction-Pooler; eigene App-Rolle ohne BYPASSRLS |
+| **Gemeinsamer Katalog, privater Lernstand** | Ein Song wird einmal analysiert und übersetzt, nicht pro Nutzer: spart LLM-Tokens | Katalogtabellen brauchen klare Regeln, wer was sieht |
+| **Songtexte nur für eigene Sammlungen sichtbar** | Lyrics sind urheberrechtlich geschützt; die App soll kein öffentliches Lyrics-Archiv werden | Jeder sieht nur Songs, die er selbst hinzugefügt hat |
+| **Nur offene Modelle** (gpt-oss, Qwen; Groq oder Ollama) | Unabhängig von einem Anbieter, lokal betreibbar, Lizenz Apache 2.0 | Etwas schwächer als die besten geschlossenen Modelle |
+| **Wörterbuch vor KI** | Häufige Wörter kosten keine Anfrage; KI nur für Kontext und Lücken | Wörterbuch-Treffer passen manchmal nicht zum Kontext → Knopf „Im Kontext übersetzen“ |
+| **Tokenizer entscheidet, spaCy annotiert nur** | Ein Modellfehler darf nie ein Wort verschlucken; jedes Wort jeder Zeile wird Karte | Eigene Regeln für Apostrophe, Klitika |
+| **Eigene Adressen für KI nur lokal** | Online könnte sonst ein Nutzer den Server an interne Adressen schicken (SSRF) | Online ist Ollama nur per Server-Konfiguration möglich |
+| **Tests gegen echtes Postgres** | RLS, Konflikt-Klauseln und Rollen verhalten sich in SQLite anders | Lokaler Postgres nötig zum Testen |
+
+## Status
+
+- ✅ Texte, Songs, Wortschatztest, Lernen, Lexikon, Einstellungen in einer App
+- ✅ Supabase mit RLS, Import alter Daten (mit echten Daten geprüft: 20 Songs, 1.965 Karten, Lernstand vollständig)
+- ⏳ Texte-Bereich mehrsprachig machen (heute Englisch; Songs und Lexikon können schon Italienisch)
+- ⏳ Eine gemeinsame Lernansicht für Text- und Song-Karten
+- ⏳ Wortschatztest „Genau“-Modus (Bedeutung statt Ja/Nein)
+
+## Lizenz
+
+MIT · Offline-Wörterbuch: [Ding](https://www-user.tu-chemnitz.de/~fri/ding/) (GPL), wird zur Laufzeit geladen, nicht mitgeliefert.

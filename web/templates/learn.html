@@ -2,6 +2,7 @@
 {% set active = 'learn' %}
 {% block title %}Lernen · WortRadar{% endblock %}
 {% block body %}
+{% include "_flash.html" %}
 <p class="muted center">{{ n }} Karte{{ 'n' if n != 1 }} fällig</p>
 
 <div class="card" style="text-align:center">
@@ -12,6 +13,13 @@
     <hr style="border-color:#2a3547;margin:14px 0">
     <div style="font-size:1.3rem;color:var(--accent);font-weight:600">{{ translation }}</div>
     <p class="muted">{{ ctx_text }}</p>
+    <form method="post" action="/learn/context">
+      <input type="hidden" name="lemma" value="{{ card.lemma }}"><input type="hidden" name="ctx" value="{{ ctx_text }}">
+      <input type="hidden" name="doc_id" value="{{ doc_id or '' }}">
+      <button class="btn ghost" title="Fragt die KI nach der Bedeutung genau in dieser Zeile">🔄 Im Kontext übersetzen</button></form>
+    <form method="post" action="/learn/translation" class="inline">
+      <input type="hidden" name="lemma" value="{{ card.lemma }}"><input type="hidden" name="doc_id" value="{{ doc_id or '' }}">
+      <input name="de" placeholder="… oder selbst korrigieren"><button class="btn">Speichern</button></form>
   </div>
 </div>
 
@@ -25,6 +33,7 @@
       <input type="hidden" name="lemma_id" value="{{ card.lemma_id }}">
       <input type="hidden" name="fsrs" value="{{ card.fsrs or '' }}">
       <input type="hidden" name="rating" value="{{ val }}">
+      <input type="hidden" name="doc_id" value="{{ doc_id or '' }}">
       <button class="btn{{ ' primary' if val>=3 }}" type="submit">{{ label }}</button>
     </form>
     {% endfor %}
@@ -33,6 +42,7 @@
 {% endblock %}
 {% block script %}
 <script>
+{% if show %}document.addEventListener('DOMContentLoaded', () => reveal());{% endif %}
 function reveal() {
   document.getElementById('back').style.display = 'block';
   document.getElementById('reveal').style.display = 'none';

@@ -69,3 +69,6 @@ modelle/
 *.pem
 *.p12
 *.key
+
+# Persönliche Agent-Einstellungen
+.claude/settings.local.json

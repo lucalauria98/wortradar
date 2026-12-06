@@ -1,8 +1,10 @@
-"""WortRadar – mobiles Web-Frontend (FastAPI + Jinja2, schlank, wenig JS).
+"""WortRadar – eine App für Texte, Songs und das eigene Lexikon (FastAPI).
 
-Ersetzt schrittweise das Streamlit-UI (app.py). Die gesamte Logik bleibt in
-core/ – hier ist nur die HTTP-/HTML-Schicht. Login über core.auth (Supabase),
-Nutzertrennung über db.set_current_user() pro Request.
+- Texte (ehemals wortradar): Jinja-Seiten hier und in web/extras.py
+- Songs (ehemals SONGS2ANKI): JSON-API + Oberfläche, eingehängt unter /songs
+- Mein Lexikon (ehemals personalLexikon): web/lexikon_routes.py
+Logik liegt in core/, songs/, lexikon/; hier nur die HTTP-Schicht.
+Login über core.auth (Supabase), Nutzertrennung pro Request (core.pg).
 
 Start lokal:
     uvicorn web.main:app --reload --port 8000
@@ -12,6 +14,7 @@ from __future__ import annotations
 import os
 import secrets
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request, UploadFile
@@ -20,15 +23,21 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-# ── Secrets aus Umgebung spiegeln (wie in app.py); lokal optional ────────────
+# ── Konfiguration: Umgebung bzw. lokale .env ─────────────────────────────────
 # Auf dem Server liegen SUPABASE_*, DATABASE_URL, GROQ_API_KEY etc. in der
-# Umgebung. Lokal ohne Config läuft alles über SQLite + Dev-Modus ohne Login.
+# Umgebung. Ohne SUPABASE_URL/ANON_KEY läuft die App ohne Login (Nutzer "local").
+
+from songs import config as _config  # noqa: E402
+
+_config.load_env()          # .env im Projektordner (lokal); echte Umgebungsvariablen gewinnen
 
 from core import auth, db, dictionary, srs  # noqa: E402
 from core import vocab_model as vm  # noqa: E402
 from core.coverage import doc_analysis, doc_stats, unlock_words  # noqa: E402
 from core.importers import parse_pasted, parse_upload  # noqa: E402
 from core.pipeline import ingest_document  # noqa: E402
+from songs import pipeline as songs_pipeline  # noqa: E402
+from songs.api import app as songs_app  # noqa: E402
 
 BASE = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
@@ -36,7 +45,15 @@ templates = Jinja2Templates(directory=str(BASE / "templates"))
 # ("unhashable type"). Neu-Laden kostet bei unserer Größe nichts Messbares.
 templates.env.cache = None
 
-app = FastAPI(title="WortRadar")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init_db()            # Migrationen aus supabase/migrations (idempotent)
+    if os.environ.get("WORTRADAR_WORKER", "1") != "0":
+        songs_pipeline.start()  # Hintergrund: Song-Import, Lyrics, Übersetzung
+    yield
+
+
+app = FastAPI(title="WortRadar", lifespan=lifespan)
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.environ.get("SESSION_SECRET") or secrets.token_hex(32),
@@ -44,9 +61,8 @@ app.add_middleware(
     same_site="lax",
 )
 app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
-
-# Schema einmalig anlegen (idempotent).
-db.init_db()
+# Songs (ehemals SONGS2ANKI): eigene JSON-API + Oberfläche unter /songs, gleicher Login
+app.mount("/songs", songs_app, name="songs")
 
 
 # ── Hilfen ───────────────────────────────────────────────────────────────────
@@ -238,6 +254,18 @@ async def toggle_word(request: Request, lemma_id: int):
     return JSONResponse({"known": not was_known})
 
 
+@app.post("/words/unknown")
+async def mark_unknown(request: Request):
+    """Markierte Passage: alle enthaltenen Wörter als „kenne ich nicht“ (ins Lern-Deck)."""
+    if login_required(request) is None:
+        return JSONResponse({"error": "login"}, status_code=401)
+    body = await request.json()
+    ids = [int(i) for i in body.get("lemma_ids", [])][:500]
+    if ids:
+        db.set_status_bulk(ids, "unknown")
+    return JSONResponse({"marked": len(ids)})
+
+
 @app.post("/doc/{doc_id}/delete")
 def delete_doc(request: Request, doc_id: int):
     if login_required(request) is None:
@@ -323,7 +351,7 @@ _RATINGS = {1: Rating.Again, 2: Rating.Hard, 3: Rating.Good, 4: Rating.Easy}
 
 
 @app.get("/learn", response_class=HTMLResponse)
-def learn(request: Request, doc_id: int | None = None):
+def learn(request: Request, doc_id: int | None = None, show: int = 0):
     if login_required(request) is None:
         return RedirectResponse("/login", status_code=303)
     cards = db.due_cards(doc_id)
@@ -336,7 +364,8 @@ def learn(request: Request, doc_id: int | None = None):
     cloze = (_re.sub(_re.escape(ctx["surface"]), "_____", ctx_text,
                      flags=_re.IGNORECASE) if ctx else "")
     return templates.TemplateResponse(request, "learn.html", {
-        "request": request, "card": card, "n": len(cards),
+        "request": request, "card": card, "n": len(cards), "doc_id": doc_id, "show": show,
+        "flash": request.session.pop("flash", None),
         "ctx_text": ctx_text, "cloze": cloze,
         "translation": card["translation"] or "(noch keine Übersetzung)",
     })
@@ -344,11 +373,28 @@ def learn(request: Request, doc_id: int | None = None):
 
 @app.post("/learn/rate")
 def learn_rate(request: Request, lemma_id: int = Form(...),
-               fsrs: str = Form(""), rating: int = Form(...)):
+               fsrs: str = Form(""), rating: int = Form(...), doc_id: str = Form("")):
     if login_required(request) is None:
         return RedirectResponse("/login", status_code=303)
-    srs.review(lemma_id, fsrs or None, _RATINGS.get(rating, Rating.Good))
-    return RedirectResponse("/learn", status_code=303)
+    res = srs.review(lemma_id, fsrs or None, _RATINGS.get(rating, Rating.Good))
+    if res.get("graduated"):
+        request.session["flash"] = {"text": "Wort sitzt – als bekannt markiert! 🏆", "kind": "ok"}
+    return RedirectResponse(f"/learn?doc_id={doc_id}" if doc_id.isdigit() else "/learn", status_code=303)
+
+
+# ── Funktionen der früheren Streamlit-Oberfläche ────────────────────────────
+from web import extras  # noqa: E402
+
+extras.templates = templates
+extras.login_required = login_required
+extras.DOC_TYPES = DOC_TYPES
+app.include_router(extras.router)
+
+from web import lexikon_routes  # noqa: E402
+
+lexikon_routes.templates = templates
+lexikon_routes.login_required = login_required
+app.include_router(lexikon_routes.router)
 
 
 @app.get("/health")

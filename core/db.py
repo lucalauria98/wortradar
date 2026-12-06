@@ -1,7 +1,7 @@
-"""SQLite/Postgres-Schicht von WortRadar.
+"""Postgres-Schicht (Supabase) für Texte, Wortschatz und Lernstand.
 
-Lokal (kein DATABASE_URL): SQLite in data/wortradar.db, user_id = 'local'.
-Online  (DATABASE_URL gesetzt): Postgres via psycopg2, user_id = Supabase-UUID.
+Immer Postgres über DATABASE_URL (siehe core/pg.py); das Schema kommt aus
+supabase/migrations. user_id = Supabase-UUID, ohne Login 'local'.
 
 Nutzertrennung: set_current_user() direkt nach dem Login aufrufen.
 Alle nutzerspezifischen Tabellen filtern automatisch nach der gesetzten user_id.
@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextvars
 import json
 import os
-import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -24,10 +23,11 @@ DB_PATH = DATA_DIR / "wortradar.db"
 # Lazy: DATABASE_URL kann durch Streamlit-Secrets erst nach dem Import gesetzt
 # werden; deshalb nie als Modul-Konstante cachen.
 def _pg_url() -> str:
-    return os.environ.get("DATABASE_URL", "").strip()
+    from . import pg  # noqa: PLC0415
+    return pg.dsn()
 
 def _is_pg() -> bool:
-    return bool(_pg_url())
+    return True
 
 
 # Thread-sicheres user_id-Handling (Streamlit: jede Session = eigener Thread)
@@ -40,6 +40,8 @@ def set_current_user(uid: str | None) -> None:
     """Nach dem Login mit der Supabase-user-id aufrufen.
     Ohne Login (lokal): uid=None -> 'local'."""
     _user_ctx.set(uid if uid else "local")
+    from . import pg  # noqa: PLC0415
+    pg.set_user(uid if uid else "local")
 
 
 def _uid() -> str:
@@ -149,167 +151,13 @@ def get_conn():
             # Defekte Verbindung schließen statt in den Pool zurückgeben,
             # damit der nächste Aufruf eine frische bekommt.
             pool.putconn(conn, close=broken)
-    else:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        try:
-            yield _Conn(conn, pg=False)
-            conn.commit()
-        finally:
-            conn.close()
 
 
 # ─── Schema ───────────────────────────────────────────────────────────────────
 # user_id DEFAULT 'local' erlaubt lokalen Betrieb ohne Login-Overhead.
 # In Postgres wird user_id per Supabase-UUID gesetzt.
 
-_SCHEMA_SQLITE = """
-CREATE TABLE IF NOT EXISTS documents (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id     TEXT NOT NULL DEFAULT 'local',
-    title       TEXT NOT NULL,
-    doc_type    TEXT NOT NULL DEFAULT 'text',
-    created_at  TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_docs_user ON documents(user_id);
-
-CREATE TABLE IF NOT EXISTS lines (
-    doc_id   INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    line_no  INTEGER NOT NULL,
-    text     TEXT NOT NULL,
-    t_start  REAL,
-    PRIMARY KEY (doc_id, line_no)
-);
-
-CREATE TABLE IF NOT EXISTS lemmas (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    lemma        TEXT NOT NULL UNIQUE,
-    zipf         REAL NOT NULL DEFAULT 0,
-    is_function  INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS tokens (
-    doc_id   INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    line_no  INTEGER NOT NULL,
-    pos      INTEGER NOT NULL,
-    surface  TEXT NOT NULL,
-    c0       INTEGER NOT NULL DEFAULT 0,
-    c1       INTEGER NOT NULL DEFAULT 0,
-    lemma_id INTEGER REFERENCES lemmas(id),
-    kind     TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tokens_doc   ON tokens(doc_id, line_no, pos);
-CREATE INDEX IF NOT EXISTS idx_tokens_lemma ON tokens(lemma_id);
-
-CREATE TABLE IF NOT EXISTS knowledge (
-    user_id    TEXT NOT NULL DEFAULT 'local',
-    lemma_id   INTEGER NOT NULL REFERENCES lemmas(id),
-    status     TEXT,
-    fsrs       TEXT,
-    due        TEXT,
-    updated_at TEXT,
-    PRIMARY KEY (user_id, lemma_id)
-);
-CREATE INDEX IF NOT EXISTS idx_know_user ON knowledge(user_id);
-
-CREATE TABLE IF NOT EXISTS dictionary (
-    lemma  TEXT PRIMARY KEY,
-    de     TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'manuell'
-);
-
-CREATE TABLE IF NOT EXISTS test_answers (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL DEFAULT 'local',
-    session TEXT NOT NULL,
-    word    TEXT NOT NULL,
-    zipf    REAL NOT NULL,
-    pseudo  INTEGER NOT NULL,
-    answer  INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS meta (
-    user_id TEXT NOT NULL DEFAULT 'local',
-    key     TEXT NOT NULL,
-    value   TEXT,
-    PRIMARY KEY (user_id, key)
-);
-"""
-
-_SCHEMA_PG = """
-CREATE TABLE IF NOT EXISTS documents (
-    id         BIGSERIAL PRIMARY KEY,
-    user_id    TEXT NOT NULL DEFAULT 'local',
-    title      TEXT NOT NULL,
-    doc_type   TEXT NOT NULL DEFAULT 'text',
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_docs_user ON documents(user_id);
-
-CREATE TABLE IF NOT EXISTS lines (
-    doc_id   BIGINT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    line_no  INTEGER NOT NULL,
-    text     TEXT NOT NULL,
-    t_start  REAL,
-    PRIMARY KEY (doc_id, line_no)
-);
-
-CREATE TABLE IF NOT EXISTS lemmas (
-    id          BIGSERIAL PRIMARY KEY,
-    lemma       TEXT NOT NULL UNIQUE,
-    zipf        REAL NOT NULL DEFAULT 0,
-    is_function INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS tokens (
-    doc_id   BIGINT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    line_no  INTEGER NOT NULL,
-    pos      INTEGER NOT NULL,
-    surface  TEXT NOT NULL,
-    c0       INTEGER NOT NULL DEFAULT 0,
-    c1       INTEGER NOT NULL DEFAULT 0,
-    lemma_id BIGINT REFERENCES lemmas(id),
-    kind     TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tokens_doc   ON tokens(doc_id, line_no, pos);
-CREATE INDEX IF NOT EXISTS idx_tokens_lemma ON tokens(lemma_id);
-
-CREATE TABLE IF NOT EXISTS knowledge (
-    user_id    TEXT NOT NULL DEFAULT 'local',
-    lemma_id   BIGINT NOT NULL REFERENCES lemmas(id),
-    status     TEXT,
-    fsrs       TEXT,
-    due        TEXT,
-    updated_at TEXT,
-    PRIMARY KEY (user_id, lemma_id)
-);
-CREATE INDEX IF NOT EXISTS idx_know_user ON knowledge(user_id);
-
-CREATE TABLE IF NOT EXISTS dictionary (
-    lemma  TEXT PRIMARY KEY,
-    de     TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'manuell'
-);
-
-CREATE TABLE IF NOT EXISTS test_answers (
-    id      BIGSERIAL PRIMARY KEY,
-    user_id TEXT NOT NULL DEFAULT 'local',
-    session TEXT NOT NULL,
-    word    TEXT NOT NULL,
-    zipf    REAL NOT NULL,
-    pseudo  INTEGER NOT NULL,
-    answer  INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS meta (
-    user_id TEXT NOT NULL DEFAULT 'local',
-    key     TEXT NOT NULL,
-    value   TEXT,
-    PRIMARY KEY (user_id, key)
-);
-"""
+# Schema: supabase/migrations/*.sql (wird beim Start per core.pg.migrate() angewendet)
 
 
 def now_iso() -> str:
@@ -317,9 +165,8 @@ def now_iso() -> str:
 
 
 def init_db() -> None:
-    schema = _SCHEMA_PG if _is_pg() else _SCHEMA_SQLITE
-    with get_conn() as c:
-        c.init_schema(schema)
+    from . import pg  # noqa: PLC0415
+    pg.migrate()
 
 
 # ─── meta ─────────────────────────────────────────────────────────────────────
@@ -699,3 +546,14 @@ def get_test_answers(session: str) -> list:
             "SELECT * FROM test_answers WHERE user_id=? AND session=?",
             (_uid(), session),
         ).fetchall()
+
+
+def delete_all_user_data() -> None:
+    """Alle Daten des aktuellen Nutzers löschen – nie die anderer Nutzer.
+    Gemeinsam genutzt (bleibt): lemmas, dictionary."""
+    uid = _uid()
+    with get_conn() as c:
+        c.execute("DELETE FROM tokens WHERE doc_id IN (SELECT id FROM documents WHERE user_id=?)", (uid,))
+        c.execute("DELETE FROM lines WHERE doc_id IN (SELECT id FROM documents WHERE user_id=?)", (uid,))
+        for t in ("documents", "knowledge", "test_answers", "meta"):
+            c.execute(f"DELETE FROM {t} WHERE user_id=?", (uid,))

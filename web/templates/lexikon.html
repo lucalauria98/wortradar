@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Mein Lexikon · WortRadar{% endblock %}
+{% block body %}
+<h1>📖 Mein Lexikon</h1>
+{% include "_flash.html" %}
+<div class="row-btns">
+  {% for k, v in langs.items() %}<a class="btn{{ ' primary' if k == lang }}" href="?lang={{ k }}">{{ v }} ({{ counts.get(k, 0) }})</a>{% endfor %}
+</div>
+<div class="card">
+  <p class="muted">Text einfügen: jedes Wort kommt als Grundform ins Lexikon, Doppelte werden übersprungen.
+    {% if lang == 'en' %}Englische Wörter zählen sofort als „bekannt“ in deinen Texten.{% endif %}</p>
+  <form method="post" action="/lexikon/text" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="lang" value="{{ lang }}">
+    <textarea name="text" rows="5" placeholder="Text, den du verstehst …"></textarea>
+    <input type="file" name="file" accept=".txt">
+    <button class="btn primary">Übernehmen</button>
+  </form>
+</div>
+<form method="get" class="inline"><input type="hidden" name="lang" value="{{ lang }}">
+  <input name="q" value="{{ q }}" placeholder="Suchen …"><button class="btn">🔍</button></form>
+<p class="muted">{{ words|length }} Wörter{% if words|length >= 500 %} (die ersten 500){% endif %} ·
+  <a href="/lexikon/export/{{ lang }}.txt">Als knownWords.txt exportieren</a></p>
+<ul class="wordlist">
+  {% for w in words %}<li>{{ w.word }}
+    <form method="post" action="/lexikon/entfernen" style="display:inline">
+      <input type="hidden" name="lang" value="{{ lang }}"><input type="hidden" name="word" value="{{ w.word }}">
+      <button class="linkbtn" title="Entfernen">×</button></form></li>{% endfor %}
+</ul>
+{% endblock %}

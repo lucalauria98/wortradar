@@ -21,6 +21,12 @@
   <div class="bar"><span style="width: {{ (stats.coverage*100)|round(0) }}%"></span></div>
 </div>
 
+<div class="row-btns">
+  <a class="btn" href="/doc/{{ doc.id }}/quiz">❓ Schnell-Quiz</a>
+  <a class="btn" href="/doc/{{ doc.id }}/deck">📋 Deck</a>
+  <a class="btn" href="/learn?doc_id={{ doc.id }}">🃏 Lernen</a>
+</div>
+
 <p class="muted">Tippe ein Wort an, um es als
   <span class="w known">kenne&nbsp;ich</span> /
   <span class="w unknown">kenne&nbsp;ich&nbsp;nicht</span> zu markieren.</p>
