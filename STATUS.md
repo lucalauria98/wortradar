@@ -74,7 +74,11 @@ Folgepunkt (nicht im Plan): die Lernkarte `/songs/api/study/…/next` braucht 17
 
 **Phase 5 erledigt (2026-12-07):** Bibliothek zeigt „📄 Texte“ und „🎵 Songs“ (`songs/library.py::library_songs`, 3 Abfragen unabhängig von der Songzahl; Karten mit Cover/Interpret/% verstanden → `/songs/#/s/{id}`), Leerzustand mit zwei Knöpfen, Song-Lernen verlinkt in `learn.html`/`learn_done.html`, Tab „Bibliothek“ in der Songs-Oberfläche aktiv markiert. `tests/test_songs/test_library.py`. 194 Tests grün.
 
-**NÄCHSTER SCHRITT für Sonnet:** Phase 6 (Titel/Interpret eigener Texte bearbeiten: `db.update_document_meta`, `POST /doc/{id}/meta`, `<details>`-Formular in `document.html`).
+**Phase 6 erledigt (2026-12-07):** `db.update_document_meta` (nur eigene Dokumente, leerer Titel = keine Änderung), `POST /doc/{id}/meta`, `<details>`-Formular in `document.html`. `tests/test_texte/test_doc_meta.py`.
+
+**Phase 7 erledigt (2026-12-07):** Tab-Leiste auch im Wortschatztest (`test_item`/`test_confirm`, Tab „Test“ aktiv), Pause-Banner auch in der Bedeutungsfrage (`test_paused` ohne `pending`-Bedingung), aktive Tabs für Dokument/Deck/Quiz/Unlocks (Bibliothek), Statistik (Profil), Lexikon. `tests/test_texte/test_navigation.py`. 211 Tests grün.
+
+**NÄCHSTER SCHRITT für Sonnet:** Phase 8 (Admin-Seite: Migration `0008_app_config.sql`, `translate.model_for`, `web/admin_routes.py`).
 
 Kernbefunde der Analyse (Details im Plan):
 - Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`

@@ -207,7 +207,7 @@ def library(request: Request):
             "words_to_98": s.words_to_98,
         })
     test = request.session.get("test")
-    test_paused = bool(test) and "seed" in test and not test.get("pending")
+    test_paused = bool(test) and "seed" in test
     return templates.TemplateResponse(request, "library.html", {
         "request": request, "user": user, "docs": docs, "songs": library_songs(),
         "calibrated": vm.is_calibrated(),

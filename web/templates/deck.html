@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% set active = 'lib' %}
 {% block title %}Deck · {{ doc.title }}{% endblock %}
 {% block body %}
 <div class="topbar"><a href="/doc/{{ doc.id }}" class="muted">← {{ doc.title }}</a>
