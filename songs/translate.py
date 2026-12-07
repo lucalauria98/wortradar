@@ -107,6 +107,7 @@ def usage_today(model: str = MODEL) -> tuple[int, int]:
 
 
 def _record_usage(tokens: int, model: str = MODEL) -> None:
+    llm_available_reset()          # Verbrauch hat sich geändert: Statusleiste und Tageslimit neu bewerten
     with db.tx() as c:
         c.execute(
             "INSERT INTO llm_usage(day, provider, model, requests, tokens) VALUES (?, ?, ?, 1, ?) "
@@ -124,8 +125,28 @@ def budget_exhausted(model: str | None = None) -> bool:
     return False
 
 
+_LLM_TTL = 30.0
+_llm_cache: tuple[float, tuple[bool, str]] | None = None
+
+
+def llm_available_reset() -> None:
+    global _llm_cache
+    _llm_cache = None
+
+
 def llm_available() -> tuple[bool, str]:
-    """(ok, label or problem) for the status bar; cheap, called every few seconds."""
+    """(ok, label or problem) for the status bar. Das Ergebnis gilt 30 s (die Statusleiste fragt alle paar
+    Sekunden, jede Prüfung kostet Datenbank-Abfragen bzw. bei Ollama eine HTTP-Anfrage)."""
+    global _llm_cache
+    hit = _llm_cache
+    if hit is not None and time.monotonic() - hit[0] < _LLM_TTL:
+        return hit[1]
+    result = _llm_available_uncached()
+    _llm_cache = (time.monotonic(), result)
+    return result
+
+
+def _llm_available_uncached() -> tuple[bool, str]:
     if PROVIDER == "groq":
         if not GROQ_API_KEY:
             return False, "GROQ_API_KEY fehlt (.env)"

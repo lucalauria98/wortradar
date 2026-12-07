@@ -238,36 +238,56 @@ def get_playlist(playlist_id: str):
 
 @app.get("/api/songs/{song_id}")
 def get_song(song_id: str, tgt: str | None = None):
+    """Song mit Zeilen, Wörtern, Abdeckung und Fortschritt. Feste Zahl von Abfragen, egal wie lang der Text ist
+    (früher 2 pro Zeile + 1 pro Zeile für die Abdeckung)."""
     s = _song(song_id)
     conn = db.connect()
-    tgt = _tgt(song_id, tgt)
-    tr_status = conn.execute("SELECT status FROM song_translations WHERE song_id = ? AND target_lang = ?",
-                             (song_id, tgt)).fetchone()
-    lines = []
-    for l in conn.execute("SELECT * FROM lines WHERE song_id = ? ORDER BY idx", (song_id,)):
-        tr = conn.execute(
-            "SELECT text FROM line_translations WHERE line_id = ? AND target_lang = ?", (l["id"], tgt)
-        ).fetchone()
-        words = conn.execute(
-            """
-            SELECT o.id, o.surface, o.char_start, o.char_end, ot.meaning, cs.state
-            FROM occurrences o
-            LEFT JOIN occurrence_translations ot ON ot.occurrence_id = o.id AND ot.target_lang = ?
-            LEFT JOIN cards c ON c.word_id = o.word_id AND c.target_lang = ?
-            LEFT JOIN card_states cs ON cs.card_id = c.id
-            WHERE o.line_id = ? ORDER BY o.token_idx
-            """,
-            (tgt, tgt, l["id"]),
-        ).fetchall()
-        lines.append({"id": l["id"], "text": l["text"], "lang": l["lang"],
-                      "translation": tr["text"] if tr else None, "words": [dict(w) for w in words]})
+    # Sammlungen des Songs inkl. Übersetzungsstand je Sammlungssprache in EINER Abfrage
+    pl_rows = conn.execute(
+        "SELECT p.id, p.title, p.target_lang, st.status AS tr_status FROM playlist_songs ps "
+        "JOIN playlists p ON p.id = ps.playlist_id "
+        "LEFT JOIN song_translations st ON st.song_id = ps.song_id AND st.target_lang = p.target_lang "
+        "WHERE ps.song_id = ? ORDER BY ps.added_at",
+        (song_id,),
+    ).fetchall()
+    playlists = [{"id": r["id"], "title": r["title"], "target_lang": r["target_lang"]} for r in pl_rows]
+    tgt = tgt or (playlists[0]["target_lang"] if playlists else "de")
+    own = next((r for r in pl_rows if r["target_lang"] == tgt), None)
+    if own is not None:
+        tr_status = own["tr_status"]
+    else:  # Sprache gehört zu keiner Sammlung des Songs: eigener Blick auf den Übersetzungsstand
+        row = conn.execute("SELECT status FROM song_translations WHERE song_id = ? AND target_lang = ?",
+                           (song_id, tgt)).fetchone()
+        tr_status = row["status"] if row else None
+    line_rows = conn.execute(
+        "SELECT l.id, l.text, l.lang, lt.text AS translation FROM lines l "
+        "LEFT JOIN line_translations lt ON lt.line_id = l.id AND lt.target_lang = ? "
+        "WHERE l.song_id = ? ORDER BY l.idx",
+        (tgt, song_id),
+    ).fetchall()
+    word_rows = conn.execute(
+        """
+        SELECT o.line_id, o.token_idx, o.id, o.surface, o.char_start, o.char_end, ot.meaning, cs.state
+        FROM occurrences o
+        LEFT JOIN occurrence_translations ot ON ot.occurrence_id = o.id AND ot.target_lang = ?
+        LEFT JOIN cards c ON c.word_id = o.word_id AND c.target_lang = ?
+        LEFT JOIN card_states cs ON cs.card_id = c.id
+        WHERE o.song_id = ? ORDER BY o.line_id, o.token_idx
+        """,
+        (tgt, tgt, song_id),
+    ).fetchall()
+    words_by_line: dict[str, list[dict]] = {}
+    for w in word_rows:
+        words_by_line.setdefault(w["line_id"], []).append(
+            {k: w[k] for k in ("id", "surface", "char_start", "char_end", "meaning", "state")})
+    lines = [{"id": l["id"], "text": l["text"], "lang": l["lang"], "translation": l["translation"],
+              "words": words_by_line.get(l["id"], [])} for l in line_rows]
     song = {k: s[k] for k in s.keys() if k != "credits"}
     song["credits"] = json.loads(s["credits"] or "[]")
     song["performer"] = s["artist"]
-    song["status"] = pipeline.display_status(s["status"], tr_status["status"] if tr_status else None)
-    playlists = _song_playlists(song_id)
+    song["status"] = pipeline.display_status(s["status"], tr_status)
     song["playlist_id"] = playlists[0]["id"] if playlists else None
-    cov = pipeline.coverage(song_id) if s["status"] == "ready" else None
+    cov = pipeline.coverage_check(s["lyrics"], line_rows, word_rows) if s["status"] == "ready" else None
     return {"song": song, "lines": lines, "coverage": cov, "progress": srs.progress([song_id], tgt),
             "target_lang": tgt, "playlists": playlists}
 
@@ -507,8 +527,9 @@ def _scope(scope: str) -> tuple[list[str], str]:
 def study_next(scope: str, avoid: str | None = None):
     """avoid: line id shown on the previous card, so the next card uses another line."""
     song_ids, tgt = _scope(scope)
-    nxt = srs.next_card(song_ids, tgt, avoid)
-    result = {"progress": srs.progress(song_ids, tgt), "new_today": srs.new_done_today(),
+    ids = srs.scope_card_ids(song_ids, tgt)          # einmal berechnen, beide Aufrufe brauchen sie
+    nxt = srs.next_card(song_ids, tgt, avoid, ids=ids)
+    result = {"progress": srs.progress(song_ids, tgt, ids=ids), "new_today": srs.new_done_today(),
               "new_limit": srs.new_limit_today()}
     if nxt["card_id"]:
         result["card"] = srs.card_view(nxt["card_id"], song_ids, avoid)

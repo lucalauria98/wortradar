@@ -104,15 +104,19 @@ def _pick(candidates: list[str], lines: dict[str, set[str]], avoid_line: str | N
     return candidates[0] if candidates else None
 
 
-def next_card(song_ids: list[str], target_lang: str, avoid_line: str | None = None) -> dict:
-    """{"card_id": ...} or {"card_id": None, "reason": ..., "next_due": ...}."""
-    ids = scope_card_ids(song_ids, target_lang)
+def next_card(song_ids: list[str], target_lang: str, avoid_line: str | None = None,
+              ids: list[str] | None = None) -> dict:
+    """{"card_id": ...} or {"card_id": None, "reason": ..., "next_due": ...}.
+
+    `ids` = scope_card_ids(song_ids, target_lang), falls der Aufrufer sie schon hat (spart eine schwere Abfrage)."""
+    if ids is None:
+        ids = scope_card_ids(song_ids, target_lang)
     if not ids:
         return {"card_id": None, "reason": "empty"}
     conn = db.connect()
     states = {
         r["card_id"]: r
-        for r in conn.execute(f"SELECT * FROM card_states WHERE card_id IN ({_placeholders(ids)})", ids)
+        for r in conn.execute("SELECT * FROM card_states WHERE card_id = ANY(?)", (ids,))
     }
     lines = _card_lines(song_ids, target_lang)
     now = _now()
@@ -297,8 +301,11 @@ def progress_by_song(song_ids: list[str], target_lang: str) -> dict[str, dict]:
     return out
 
 
-def progress(song_ids: list[str], target_lang: str) -> dict:
-    """Counts per song scope; 'understood' = share of the lyrics' tokens whose card is in review."""
+def progress(song_ids: list[str], target_lang: str, ids: list[str] | None = None) -> dict:
+    """Counts per song scope; 'understood' = share of the lyrics' tokens whose card is in review.
+
+    Zwei Abfragen (Token-Zählung, Kartenstände). `ids` (= scope_card_ids) ist optional: mit Karten-IDs werden
+    deren Stände direkt gelesen, ohne die Karten erst über die Vorkommen zu suchen."""
     if not song_ids:
         return {}
     conn = db.connect()
@@ -314,13 +321,25 @@ def progress(song_ids: list[str], target_lang: str) -> dict:
         """,
         (target_lang, *song_ids),
     ).fetchone()
-    ids = scope_card_ids(song_ids, target_lang)
-    counts = {"cards": len(ids), "new": 0, "learning": 0, "known": 0, "due": 0}
-    if ids:
-        states = conn.execute(
-            f"SELECT state, due FROM card_states WHERE card_id IN ({_placeholders(ids)})", ids
+    if ids is not None:
+        states = conn.execute("SELECT state, due FROM card_states WHERE card_id = ANY(?)", (ids,)).fetchall() if ids else []
+        n_cards = len(ids)
+    else:  # Karten und ihre Stände in einem Zug (card_states ist per RLS auf den Nutzer gefiltert)
+        cards = conn.execute(
+            f"""
+            SELECT DISTINCT c.id, cs.state, cs.due
+            FROM occurrences o
+            JOIN cards c ON c.word_id = o.word_id AND c.target_lang = ?
+            LEFT JOIN card_states cs ON cs.card_id = c.id
+            WHERE o.song_id IN ({_placeholders(song_ids)})
+            """,
+            (target_lang, *song_ids),
         ).fetchall()
-        counts["new"] = len(ids) - len(states)
+        states = [r for r in cards if r["state"] is not None]
+        n_cards = len(cards)
+    counts = {"cards": n_cards, "new": 0, "learning": 0, "known": 0, "due": 0}
+    if n_cards:
+        counts["new"] = n_cards - len(states)
         counts["known"] = sum(1 for s in states if s["state"] == State.Review.value)
         counts["learning"] = len(states) - counts["known"]
         counts["due"] = sum(1 for s in states if s["due"] <= now)

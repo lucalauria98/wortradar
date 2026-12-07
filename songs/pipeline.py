@@ -256,37 +256,47 @@ def build_words(song_id: str) -> None:
         _loaded_models.add(song_lang)
         _status["task"] = f"Wörter erfassen: {song['title']}"
     # analyse first (slow: spaCy), then write in one short transaction
-    analysed = []
+    plan = []   # pro Zeile: (Text, Sprache, [(Token, Analyse, Rolle, Wortform)])
+    forms_by_lang: dict[str, set[str]] = {}
     for text in lines:
         lang = textproc.line_language(text, song_lang)
         tokens = textproc.tokenize(text, lang)
-        analysed.append((text, lang, tokens, textproc.analyse(text, tokens, lang)))
+        notes = textproc.analyse(text, tokens, lang)
+        items = []
+        for tok, a in zip(tokens, notes):
+            role = textproc.function_role(tok.idx, tokens, notes, lang) or ""
+            form = role or tok.form  # small words: one card per role ("si#man")
+            items.append((tok, a, role, form))
+            forms_by_lang.setdefault(lang, set()).add(form)
+        plan.append((text, lang, items))
     with db.tx() as c:
         kept_words, kept_lines = _user_corrections(c, song_id)
         c.execute("DELETE FROM lines WHERE song_id = ?", (song_id,))
-        for idx, (text, lang, tokens, notes) in enumerate(analysed):
+        word_ids = _word_ids(c, forms_by_lang)
+        now = db.now()
+        line_rows, occ_rows, ot_rows, lt_rows = [], [], [], []
+        for idx, (text, lang, items) in enumerate(plan):
             line_id = db.new_id()
-            c.execute("INSERT INTO lines(id, song_id, idx, text, lang) VALUES (?, ?, ?, ?, ?)", (line_id, song_id, idx, text, lang))
-            for tok, a in zip(tokens, notes):
-                role = textproc.function_role(tok.idx, tokens, notes, lang) or ""
-                word_id = _word_id(c, lang, role or tok.form)  # small words: one card per role ("si#man")
-                c.execute(
-                    "INSERT INTO occurrences(id, word_id, song_id, line_id, token_idx, char_start, char_end, surface, "
-                    "lemma, pos, morph, role, head_idx) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (occ_id := db.new_id(), word_id, song_id, line_id, tok.idx, tok.start, tok.end, tok.surface,
-                     a.lemma, a.pos, a.morph, role, a.head),
-                )
+            line_rows.append((line_id, song_id, idx, text, lang))
+            for tok, a, role, form in items:
+                occ_id = db.new_id()
+                occ_rows.append((occ_id, word_ids[(lang, form)], song_id, line_id, tok.idx, tok.start, tok.end,
+                                 tok.surface, a.lemma, a.pos, a.morph, role, a.head))
                 for tgt, meaning, t_lemma, note, phrase in kept_words.get((text, tok.idx, tok.surface), []):
-                    c.execute(
-                        "INSERT INTO occurrence_translations(occurrence_id, target_lang, meaning, lemma, note, phrase, source, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, 'user', ?)",
-                        (occ_id, tgt, meaning, t_lemma, note, phrase, db.now()),
-                    )
+                    ot_rows.append((occ_id, tgt, meaning, t_lemma, note, phrase, now))
             for tgt, translation in kept_lines.get(text, []):
-                c.execute(
-                    "INSERT INTO line_translations(line_id, target_lang, text, source, updated_at) VALUES (?, ?, ?, 'user', ?)",
-                    (line_id, tgt, translation, db.now()),
-                )
+                lt_rows.append((line_id, tgt, translation, now))
+        # Reihenfolge wegen der Fremdschlüssel: Zeilen -> Vorkommen -> Übersetzungen; je Tabelle wenige Roundtrips
+        c.executemany("INSERT INTO lines(id, song_id, idx, text, lang) VALUES (?, ?, ?, ?, ?)", line_rows)
+        c.executemany(
+            "INSERT INTO occurrences(id, word_id, song_id, line_id, token_idx, char_start, char_end, surface, "
+            "lemma, pos, morph, role, head_idx) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", occ_rows)
+        c.executemany(
+            "INSERT INTO occurrence_translations(occurrence_id, target_lang, meaning, lemma, note, phrase, source, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?, 'user', ?)", ot_rows)
+        c.executemany(
+            "INSERT INTO line_translations(line_id, target_lang, text, source, updated_at) VALUES (?, ?, ?, 'user', ?)",
+            lt_rows)
         c.execute(
             "UPDATE songs SET source_lang = ?, status = 'ready', updated_at = ? WHERE id = ?",
             (song_lang, db.now(), song_id),
@@ -345,6 +355,25 @@ def _song_language(song, text: str) -> str:
         (song["id"],),
     ).fetchone()
     return row["source_lang"] if row else DEFAULT_LANG
+
+
+def _word_ids(c, forms_by_lang: dict[str, set[str]]) -> dict[tuple[str, str], str]:
+    """(Sprache, Form) -> Wort-ID für alle Formen auf einmal: vorhandene lesen, fehlende in einem Zug anlegen."""
+    ids: dict[tuple[str, str], str] = {}
+    for lang, forms in forms_by_lang.items():
+        forms = sorted(forms)
+        if not forms:
+            continue
+        for r in c.execute("SELECT id, form FROM words WHERE lang = ? AND form = ANY(?)", (lang, forms)):
+            ids[(lang, r["form"])] = r["id"]
+        missing = [f for f in forms if (lang, f) not in ids]
+        if missing:
+            now = db.now()
+            c.executemany("INSERT INTO words(id, lang, form, created_at) VALUES (?, ?, ?, ?) "
+                          "ON CONFLICT (lang, form) DO NOTHING", [(db.new_id(), lang, f, now) for f in missing])
+            for r in c.execute("SELECT id, form FROM words WHERE lang = ? AND form = ANY(?)", (lang, missing)):
+                ids[(lang, r["form"])] = r["id"]
+    return ids
 
 
 def _word_id(c, lang: str, form: str) -> str:
@@ -423,25 +452,34 @@ def _carry_over_cards(c) -> None:
         c.execute("UPDATE cards SET word_id = ? WHERE id = ?", (best["id"], card["id"]))
 
 
-def coverage(song_id: str) -> dict:
-    """Re-tokenize the stored lyrics and check that every token is stored as an occurrence."""
-    conn = db.connect()
-    song = conn.execute("SELECT lyrics FROM songs WHERE id = ?", (song_id,)).fetchone()
-    lines = conn.execute("SELECT id, text, lang FROM lines WHERE song_id = ? ORDER BY idx", (song_id,)).fetchall()
-    expected_lines = textproc.clean_lyrics(song["lyrics"] or "")
+def coverage_check(lyrics: str | None, lines, occurrences) -> dict:
+    """Re-tokenize the stored lines and check that every token is stored as an occurrence.
+
+    lines: Zeilen mit id/text/lang (in Reihenfolge); occurrences: Zeilen mit line_id/token_idx/surface."""
+    expected_lines = textproc.clean_lyrics(lyrics or "")
+    stored: dict[str, dict[int, str]] = {}
+    for r in occurrences:
+        stored.setdefault(r["line_id"], {})[r["token_idx"]] = r["surface"]
     missing = []
     total = 0
     for line in lines:
         tokens = textproc.tokenize(line["text"], line["lang"])
         total += len(tokens)
-        stored = {
-            r["token_idx"]: r["surface"]
-            for r in conn.execute("SELECT token_idx, surface FROM occurrences WHERE line_id = ?", (line["id"],))
-        }
-        missing += [t.surface for t in tokens if stored.get(t.idx) != t.surface]
-    mapped = conn.execute("SELECT COUNT(*) FROM occurrences WHERE song_id = ?", (song_id,)).fetchone()[0]
+        have = stored.get(line["id"], {})
+        missing += [t.surface for t in tokens if have.get(t.idx) != t.surface]
+    mapped = len(occurrences)
     complete = [l["text"] for l in lines] == expected_lines and not missing and mapped == total
     return {"tokens": total, "mapped": mapped, "missing": missing, "complete": complete}
+
+
+def coverage(song_id: str) -> dict:
+    """Re-tokenize the stored lyrics and check that every token is stored as an occurrence (3 Abfragen)."""
+    conn = db.connect()
+    song = conn.execute("SELECT lyrics FROM songs WHERE id = ?", (song_id,)).fetchone()
+    lines = conn.execute("SELECT id, text, lang FROM lines WHERE song_id = ? ORDER BY idx", (song_id,)).fetchall()
+    occurrences = conn.execute("SELECT line_id, token_idx, surface FROM occurrences WHERE song_id = ?",
+                               (song_id,)).fetchall()
+    return coverage_check(song["lyrics"], lines, occurrences)
 
 
 # --- translation ------------------------------------------------------------
@@ -457,6 +495,10 @@ def translate_song(song_id: str, tgt: str | None = None) -> None:
         return
     song = conn.execute("SELECT * FROM songs WHERE id = ?", (song_id,)).fetchone()
     lines = conn.execute("SELECT * FROM lines WHERE song_id = ? ORDER BY idx", (song_id,)).fetchall()
+    # alle Vorkommen des Songs einmal laden (statt je Zeile eine Abfrage)
+    occs_by_line: dict[str, list] = {}
+    for o in conn.execute("SELECT * FROM occurrences WHERE song_id = ? ORDER BY line_id, token_idx", (song_id,)):
+        occs_by_line.setdefault(o["line_id"], []).append(o)
     # a line is done when it has a translation and every word has a meaning
     done = {
         r["id"]
@@ -490,41 +532,40 @@ def translate_song(song_id: str, tgt: str | None = None) -> None:
         _status["task"] = f"Übersetzen: {song['title']} (Wörter {min(k + step, len(todo))}/{len(todo)})"
         texts = todo[k:k + step]
         first = [by_text[t][0] for t in texts]
-        occs = {
-            l["id"]: conn.execute("SELECT * FROM occurrences WHERE line_id = ? ORDER BY token_idx", (l["id"],)).fetchall()
-            for l in first
-        }
         meanings = translate.translate_words(
             [{"line": l["text"], "lang": l["lang"], "translation": line_tr[l["text"]],
-              "tokens": [o["surface"] for o in occs[l["id"]]]} for l in first],
+              "tokens": [o["surface"] for o in occs_by_line.get(l["id"], [])]} for l in first],
             tgt,
         )
         # the song may have vanished meanwhile (playlist deleted, lyrics replaced)
         if not conn.execute("SELECT 1 FROM songs WHERE id = ?", (song_id,)).fetchone():
             return
         with db.tx() as c:
-            for text, first_line, words in zip(texts, first, meanings):
+            # Wurde der Text inzwischen neu erfasst (andere Zeilen-IDs), sind unsere Zeilen/Vorkommen veraltet:
+            # nichts schreiben und den Song NICHT als fertig melden – build_words hat ihn neu eingereiht.
+            live = {r["id"] for r in c.execute("SELECT id FROM lines WHERE song_id = ?", (song_id,))}
+            if any(line["id"] not in live for t in texts for line in by_text[t]):
+                return
+            now = db.now()
+            ot_rows, line_rows = [], []
+            card_rows: dict[str, tuple] = {}     # eine Karte je Wort und Sprache
+            for text, words in zip(texts, meanings):
                 for line in by_text[text]:
-                    line_occs = c.execute(
-                        "SELECT * FROM occurrences WHERE line_id = ? ORDER BY token_idx", (line["id"],)
-                    ).fetchall()
-                    for occ, meaning in zip(line_occs, words):
+                    for occ, meaning in zip(occs_by_line.get(line["id"], []), words):
                         lemma = textproc.choose_lemma(occ["lemma"], occ["pos"], occ["surface"], line["lang"])
                         note = textproc.form_note(occ["surface"], lemma, occ["pos"], line["lang"], tgt)
-                        c.execute(
-                            "INSERT OR IGNORE INTO occurrence_translations(occurrence_id, target_lang, meaning, lemma, note, source, updated_at) "
-                            "VALUES (?, ?, ?, ?, ?, 'llm', ?)",
-                            (occ["id"], tgt, meaning, lemma, note, db.now()),
-                        )
-                        c.execute(
-                            "INSERT OR IGNORE INTO cards(id, word_id, target_lang, created_at) VALUES (?, ?, ?, ?)",
-                            (db.new_id(), occ["word_id"], tgt, db.now()),
-                        )
-                    c.execute(  # never overwrite the user's own line translation
-                        "INSERT OR IGNORE INTO line_translations(line_id, target_lang, text, source, updated_at) "
-                        "VALUES (?, ?, ?, 'llm', ?)",
-                        (line["id"], tgt, line_tr[text], db.now()),
-                    )
+                        ot_rows.append((occ["id"], tgt, meaning, lemma, note, now))
+                        card_rows.setdefault(occ["word_id"], (db.new_id(), occ["word_id"], tgt, now))
+                    line_rows.append((line["id"], tgt, line_tr[text], now))
+            c.executemany(
+                "INSERT OR IGNORE INTO occurrence_translations(occurrence_id, target_lang, meaning, lemma, note, source, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'llm', ?)", ot_rows)
+            c.executemany(
+                "INSERT OR IGNORE INTO cards(id, word_id, target_lang, created_at) VALUES (?, ?, ?, ?)",
+                list(card_rows.values()))
+            c.executemany(  # never overwrite the user's own line translation
+                "INSERT OR IGNORE INTO line_translations(line_id, target_lang, text, source, updated_at) "
+                "VALUES (?, ?, ?, 'llm', ?)", line_rows)
     if todo:
         add_expressions(song_id, todo, song["source_lang"] or "it", tgt)
     with db.tx() as c:
@@ -548,15 +589,21 @@ def add_expressions(song_id: str, texts: list[str], src: str, tgt: str) -> None:
         for text, pairs in zip(texts, translate.find_expressions(texts, src, tgt))
     }
     with db.tx() as c:
-        for line in c.execute("SELECT * FROM lines WHERE song_id = ?", (song_id,)).fetchall():
-            if not found.get(line["text"]):
-                continue
-            occs = c.execute(
-                "SELECT o.id, o.token_idx, o.pos, ot.meaning FROM occurrences o "
-                "JOIN occurrence_translations ot ON ot.occurrence_id = o.id AND ot.target_lang = ? "
-                "WHERE o.line_id = ? ORDER BY o.token_idx",
-                (tgt, line["id"]),
-            ).fetchall()
+        wanted = [l for l in c.execute("SELECT * FROM lines WHERE song_id = ?", (song_id,)).fetchall()
+                  if found.get(l["text"])]
+        if not wanted:
+            return
+        occs_by_line: dict[str, list] = {}   # alle übersetzten Vorkommen des Songs auf einmal
+        for o in c.execute(
+            "SELECT o.line_id, o.id, o.token_idx, o.pos, ot.meaning FROM occurrences o "
+            "JOIN occurrence_translations ot ON ot.occurrence_id = o.id AND ot.target_lang = ? "
+            "WHERE o.song_id = ? ORDER BY o.line_id, o.token_idx",
+            (tgt, song_id),
+        ):
+            occs_by_line.setdefault(o["line_id"], []).append(o)
+        updates = []
+        for line in wanted:
+            occs = occs_by_line.get(line["id"], [])
             tokens = textproc.tokenize(line["text"], line["lang"])
             if len(occs) != len(tokens):
                 continue
@@ -564,10 +611,9 @@ def add_expressions(song_id: str, texts: list[str], src: str, tgt: str) -> None:
                 line["text"], tokens, line["lang"], found[line["text"]],
                 meanings=[o["meaning"] for o in occs], pos=[o["pos"] for o in occs],
             )
-            for o in occs:
-                if o["token_idx"] in phrases:
-                    c.execute(
-                        "UPDATE occurrence_translations SET phrase = ? "
-                        "WHERE occurrence_id = ? AND target_lang = ? AND source = 'llm' AND phrase IS NULL",
-                        (phrases[o["token_idx"]], o["id"], tgt),
-                    )
+            updates += [(phrases[o["token_idx"]], o["id"], tgt) for o in occs if o["token_idx"] in phrases]
+        c.executemany(
+            "UPDATE occurrence_translations SET phrase = ? "
+            "WHERE occurrence_id = ? AND target_lang = ? AND source = 'llm' AND phrase IS NULL",
+            updates,
+        )

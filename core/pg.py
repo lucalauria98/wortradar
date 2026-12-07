@@ -161,13 +161,14 @@ class Conn:
                     continue
                 raise
 
-    def executemany(self, sql: str, seq):
+    def executemany(self, sql: str, seq, page_size: int = 500):
+        """Viele Zeilen mit wenigen Roundtrips (je `page_size` Zeilen eine Netzwerk-Anfrage)."""
         self._sync()
         profiling.count_query()
         cur = self.raw.cursor(cursor_factory=psycopg2.extras.DictCursor)
         rows = [tuple(p) for p in seq]
         if rows:
-            psycopg2.extras.execute_batch(cur, translate_sql(sql, True), rows)
+            psycopg2.extras.execute_batch(cur, translate_sql(sql, True), rows, page_size=page_size)
         return cur
 
     # Transaktionen (verschachtelbar; nur die äußerste zählt)

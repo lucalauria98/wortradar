@@ -77,9 +77,12 @@ function stats(p) {
   </div>`;
 }
 
+// Hintergrund-Tabs fragen den Server nicht ab (spart Datenbank-Abfragen), beim Zurückkehren sofort aktualisieren.
+const pageVisible = () => document.visibilityState === "visible";
+
 function setPoll(fn, ms = 3000) {
   clearInterval(pollTimer);
-  pollTimer = fn ? setInterval(fn, ms) : null;
+  pollTimer = fn ? setInterval(() => { if (pageVisible()) fn(); }, ms) : null;
 }
 
 function setKeys(fn) {
@@ -108,7 +111,8 @@ async function refreshWorker() {
     $worker.textContent = "⚠ Server nicht erreichbar";
   }
 }
-setInterval(refreshWorker, 3000);
+setInterval(() => { if (pageVisible()) refreshWorker(); }, 5000);
+document.addEventListener("visibilitychange", () => { if (pageVisible()) refreshWorker(); });
 refreshWorker();
 
 // --- adding songs: search or streaming link ------------------------------------

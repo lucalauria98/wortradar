@@ -67,7 +67,10 @@ Hinweis: lokal ist der Eigentümer Superuser (RLS egal), bei Supabase greift zus
 
 **Phase 2 erledigt (2026-12-07):** `vocab_model` (Pool-Cache, Modell-Cache 60 s pro Nutzer mit `save_model`/`forget_model_cache`, `estimate_vocab_size` per lru_cache), `db.meta_get_many`, `dict_size` 10 min gecacht (`dict_size_invalidate` in `dict_store`), `db.lemma_stats_for_docs`/`kind_counts_for_docs`, `coverage._compute_stats`/`doc_stats_many`, Bibliothek + Unlocks nutzen die Bündelung. `tests/conftest.truncate()` leert die Caches. 128 Tests grün. Gemessen lokal: `/einstellungen` 9 → 2 Abfragen, Bibliothek unabhängig von der Dokumentzahl (3 bei Dokumenten).
 
-**NÄCHSTER SCHRITT für Sonnet:** Phase 3 (Songs: API und Worker bündeln, Polling entschärfen, Migration 0007).
+**Phase 3 erledigt (2026-12-07):** `songs/api.get_song` (6 Abfragen, egal wie lang der Song; vorher 2 pro Zeile + 1 pro Zeile Abdeckung), `pipeline.coverage`/`coverage_check`, `build_words` (Wörter-IDs im Stapel, `executemany`), `translate_song` (Vorkommen einmal geladen, schreibt nichts bei inzwischen ersetztem Text und meldet den Song dann nicht als fertig), `add_expressions`, `srs.progress` (2 statt 3 Abfragen, optionale `ids`), `srs.next_card(ids=)`, `translate.llm_available` 30 s gecacht, Frontend pollt nur bei sichtbarem Tab alle 5 s, Migration `0007_songs_perf.sql`, `pg.Conn.executemany(page_size=500)`. Golden-Tests (`tests/test_songs/golden_build.py`) belegen identische Ergebnisse. 140 Tests grün. Gemessen lokal bei 60 Zeilen: build_words 16 Abfragen, translate_song 13, get_song 6, /status 0.
+Folgepunkt (nicht im Plan): die Lernkarte `/songs/api/study/…/next` braucht 17 Abfragen pro Karte (online ≈ 0,4 s).
+
+**NÄCHSTER SCHRITT für Sonnet:** Phase 4 (Bug „grüne Wörter werden abgefragt“: `is_green`, Quiz/Unlocks/ROI, Klick färbt alle Vorkommen).
 
 Kernbefunde der Analyse (Details im Plan):
 - Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`
@@ -106,6 +109,8 @@ Weiterhin offen aus 2026-12-06: Altdaten-Import, Screenshots, `v2` → `master`.
 - Deck-Bug Punkt 8b (siehe oben) – ungeklärt, braucht Live-Repro.
 
 # Letzte Änderung
+2026-12-07 (6) – Phase 3 der Runde 2: songs/api.py, songs/pipeline.py, songs/srs.py, songs/translate.py, songs/static/app.js, core/pg.py, supabase/migrations/0007_songs_perf.sql, tests/test_songs/test_buendeln.py + golden_build.py – Songs-API und Worker bündeln.
+
 2026-12-07 (5) – Phase 2 der Runde 2: core/db.py, core/vocab_model.py, core/coverage.py, core/dictionary.py, web/main.py, web/extras.py, tests/conftest.py, tests/test_texte/test_abfragen_buendeln.py – Abfragen bündeln, Caches.
 
 2026-12-07 (4) – Phase 1 der Runde 2: core/pg.py (Verbindungs-Registry), core/db.py (autocommit, get_tx, delete_document mit Besitzerprüfung), tests/test_pg_verbindungen.py, tests/test_texte/test_db_schicht.py.
