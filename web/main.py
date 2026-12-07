@@ -31,7 +31,7 @@ from songs import config as _config  # noqa: E402
 
 _config.load_env()          # .env im Projektordner (lokal); echte Umgebungsvariablen gewinnen
 
-from core import auth, db, dictionary, srs  # noqa: E402
+from core import auth, db, dictionary, profiling, srs  # noqa: E402
 from core import vocab_model as vm  # noqa: E402
 from core.coverage import doc_analysis, doc_stats, unlock_words  # noqa: E402
 from core.importers import parse_pasted, parse_upload  # noqa: E402
@@ -60,6 +60,21 @@ app.add_middleware(
     https_only=False,          # Render/Cloud Run terminieren TLS am Proxy
     same_site="lax",
 )
+if profiling.ENABLED:
+    # Nur mit WR_PROFILE=1: pro Anfrage eine Zeile "[profil] GET / 312 ms · 5 Abfragen · 0 neue Verbindungen"
+    import time as _time  # noqa: E402
+
+    @app.middleware("http")
+    async def _profil(request: Request, call_next):
+        counter = profiling.begin()
+        t0 = _time.perf_counter()
+        response = await call_next(request)
+        if not request.url.path.startswith("/static"):
+            ms = (_time.perf_counter() - t0) * 1000
+            print(f"[profil] {request.method} {request.url.path} {response.status_code} · {ms:.0f} ms · "
+                  f"{profiling.summary(counter)}", flush=True)
+        return response
+
 app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
 # Songs (ehemals SONGS2ANKI): eigene JSON-API + Oberfläche unter /songs, gleicher Login
 app.mount("/songs", songs_app, name="songs")

@@ -15,11 +15,14 @@ import contextvars
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg2
 import psycopg2.extras
+
+from . import profiling
 
 MIGRATIONS = Path(__file__).resolve().parent.parent / "supabase" / "migrations"
 APP_ROLE = "wortradar_app"
@@ -119,6 +122,7 @@ class Conn:
 
     def execute(self, sql: str, params=()):
         self._sync()
+        profiling.count_query()
         cur = self.raw.cursor(cursor_factory=psycopg2.extras.DictCursor)
         params = tuple(params) if params else ()
         cur.execute(translate_sql(sql, bool(params)), params or None)
@@ -126,6 +130,7 @@ class Conn:
 
     def executemany(self, sql: str, seq):
         self._sync()
+        profiling.count_query()
         cur = self.raw.cursor(cursor_factory=psycopg2.extras.DictCursor)
         rows = [tuple(p) for p in seq]
         if rows:
@@ -174,12 +179,14 @@ def connection(area: str = "public") -> Conn:
     if c is not None and c.raw.closed:
         c = None
     if c is None:
+        t0 = time.perf_counter()
         raw = psycopg2.connect(dsn(), keepalives=1, keepalives_idle=30, connect_timeout=10)
         if area == "songs":
             c = Conn(raw, "songs, public", APP_ROLE)
         else:
             c = Conn(raw, "public", APP_ROLE)
         conns[area] = c
+        profiling.count_connect(area, (time.perf_counter() - t0) * 1000)
     return c
 
 
@@ -206,9 +213,11 @@ def tx(area: str = "public"):
 
 
 # ─── Migrationen ─────────────────────────────────────────────────────────────
-def migrate() -> list[str]:
-    """Führt neue SQL-Dateien aus supabase/migrations der Reihe nach aus (als Eigentümer, nicht als App-Rolle)."""
-    raw = psycopg2.connect(dsn())
+def migrate(dsn_override: str | None = None) -> list[str]:
+    """Führt neue SQL-Dateien aus supabase/migrations der Reihe nach aus (als Eigentümer, nicht als App-Rolle).
+
+    Ohne Argument gegen DATABASE_URL; `dsn_override` nur für tools/sync_db.py (andere Datenbank)."""
+    raw = psycopg2.connect(dsn_override or dsn())
     raw.autocommit = True
     cur = raw.cursor()
     cur.execute("CREATE TABLE IF NOT EXISTS public.schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT now())")

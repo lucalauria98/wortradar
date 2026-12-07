@@ -72,3 +72,8 @@ modelle/
 
 # Persönliche Agent-Einstellungen
 .claude/settings.local.json
+
+# App-Icon-Start (tools/make_app.sh)
+.wortradar.pid
+.wortradar.mode
+wortradar.log

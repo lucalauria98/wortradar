@@ -48,16 +48,41 @@ Umgesetzt (ungetestet, siehe "Exakter nächster Schritt"):
   Oberflächenform, zwei `lemma_id`s) oder Stale-Reload zwischen zwei Browser-Tabs.
 
 # Exakter nächster Schritt
-1. **Gegen eine echte Test-Postgres laufen lassen** (`DATABASE_URL=postgresql://…/wr_test pytest -q`) –
-   in dieser Session war kein `.env`/DATABASE_URL verfügbar, der komplette obige Codestand ist bisher nur
-   per Python-Syntaxcheck und Jinja2-Template-Parsing geprüft, NICHT end-to-end gelaufen.
-2. `python -m web` starten und manuell durchklicken: Nav in allen Bereichen (inkl. Songs-SPA) sichtbar,
-   Hinzufügen-Seite, Songtitel bearbeiten, Wortschatztest Level 1→3 inkl. Genau-Modus und Pause/Resume,
-   Statistik-Seite, Settings-Presets.
-3. **Deck-Bug (Punkt 8b) live reproduzieren:** Dokument importieren, ein Wort grün klicken, `/doc/{id}/deck`
-   öffnen – prüfen ob/wie es dort auftaucht, dann gezielt fixen (siehe Verdacht oben).
-4. Rest der ursprünglichen Setup-Schritte (siehe git-Historie 2026-12-06) weiterhin offen: `.env` mit echten
-   Supabase-Daten, Altdaten-Import, Screenshots, `v2` → `master`.
+**Runde 2 (Plan freigegeben 2026-12-07): Phase 0 ist umgesetzt, Phase 1–9 stehen aus.**
+Plan (für die Umsetzung durch Sonnet geschrieben, Phasen der Reihe nach abarbeiten):
+`~/.claude/plans/tingly-bubbling-popcorn-of-dfbc4dd8-34a4-4ad6-a8be-b34444a993ae.md`
+
+**Phase 0 erledigt (2026-12-07):** Postgres 16 per Homebrew läuft, DBs `wortradar`, `wr_dev`, `wr_test`, `wr_test2`
+angelegt. Schutzsperre in `tests/conftest.py` (lokal + Name `wr_test*`), Tests lesen die `.env` nicht mehr
+(`WR_NO_DOTENV=1`). Baseline: 75 grün, 10 rot – die 10 waren Umgebungsfehler (die `.env` schaltete den Login ein,
+API-Aufrufe lieferten 401), kein Codefehler. Jetzt 97 grün. `core/profiling.py` (`WR_PROFILE=1`), App-Icon mit
+Modus lokal/online (`tools/make_app.sh`, Icon ist neu gebaut = lokal), `tools/sync_db.py` + `tests/test_sync_db.py`.
+
+**NÄCHSTER SCHRITT für Luca (0.6):** laufende App beenden (`kill $(lsof -ti :8000)`), dann
+`.venv/bin/python -m tools.sync_db holen --trocken` (nur zählen), danach `... holen`, dann Icon doppelklicken.
+Nicht von Sonnet auszuführen (liest die Supabase-Adresse aus der `.env`). Noch nie gegen Supabase gelaufen;
+Hinweis: lokal ist der Eigentümer Superuser (RLS egal), bei Supabase greift zusätzlich `set_identity()`.
+
+**NÄCHSTER SCHRITT für Sonnet:** Phase 1 (Verbindungen: `core/pg.py` Registry, `core/db.py` autocommit + `get_tx`).
+
+Kernbefunde der Analyse (Details im Plan):
+- Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`
+  pro Dokument auf und lädt bei jedem Aufruf das ganze `test_pool`-JSON; `core/pg.py` verliert seine
+  Thread-Verbindungen, weil AnyIO Worker-Threads nach 10 s Leerlauf beendet → neue TLS-Verbindung nach Irland;
+  Songs-API und Song-Worker machen Einzelabfragen pro Zeile/Wort.
+- Bug „grüne Wörter abgefragt“: Quiz/Unlocks/Top-10 nehmen auch grün angezeigte Wörter (Prior p ≥ 0.5);
+  außerdem färbt ein Klick nur ein Vorkommen eines Wortes um.
+- Die Modell-Presets in den Einstellungen gelten nur fürs Texte-Deck, nicht für die Song-Übersetzung.
+- Texte-Tabellen haben RLS ohne Policies für `wortradar_app` → `core/db.py` NICHT auf `core.pg` umstellen.
+
+**Entscheidung Luca (2026-12-07): komplett lokal bis zum Online-Gehen.** Supabase wird bis dahin weder benutzt
+noch verändert. Daten einmal Supabase → lokal kopieren (`tools/sync_db.py holen`), beim Online-Gehen lokal →
+Supabase zurück (`zurueck`, mit Sicherung). Lokale DBs: `wortradar` (Lucas Daten, App-Icon), `wr_dev`
+(Klicktests), `wr_test`/`wr_test2` (pytest). Achtung: die App spielt beim Start Migrationen in die verbundene DB ein.
+
+Nie `.env` lesen, nie gegen Supabase testen oder die App gegen Supabase starten, DB `wortradar` nie anfassen.
+
+Weiterhin offen aus 2026-12-06: Altdaten-Import, Screenshots, `v2` → `master`.
 
 # Danach (priorisiert)
 1. Deck-Bug fixen (Punkt 8b, siehe oben)
@@ -77,6 +102,14 @@ Umgesetzt (ungetestet, siehe "Exakter nächster Schritt"):
 - Deck-Bug Punkt 8b (siehe oben) – ungeklärt, braucht Live-Repro.
 
 # Letzte Änderung
-2026-12-07 – 12 UX-Feedback-Punkte (Nav/Struktur, Songs-Edits, Performance-N+1, Wortschatztest-3-Level +
+2026-12-07 (3) – Phase 0 der Runde 2: tests/conftest.py (Schutzsperre, kein .env), songs/config.py (WR_NO_DOTENV),
+core/profiling.py (+ Zähler in core/pg.py, core/db.py, Middleware in web/main.py), core/pg.migrate(dsn_override),
+tools/make_app.sh (Modus lokal/online), tools/sync_db.py, tests/test_profiling.py, tests/test_sync_db.py,
+docs/ENTWICKLUNG.md, .gitignore – lokale Testumgebung, Messwerkzeug, Daten-Kopierwerkzeug.
+
+2026-12-07 (2) – nur STATUS.md – Runde 2 analysiert und geplant (Performance, Grün-Bug, offene Punkte 3/4/6/11),
+Plan freigegeben, Umsetzung folgt durch Sonnet. `tools/make_app.sh` erzeugt `WortRadar.app` (Doppelklick-Start).
+
+2026-12-07 (1) – 12 UX-Feedback-Punkte (Nav/Struktur, Songs-Edits, Performance-N+1, Wortschatztest-3-Level +
 Genau-Modus + Pause, Deck-Reconciliation nach Kalibrierung, Statistik-Seite, Übersetzungs-Presets) – Luca
 hat die zusammengeführte v2-App ausprobiert und Feedback gesammelt; Details siehe Plan-Datei oben.

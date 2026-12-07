@@ -7,7 +7,11 @@ ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
 
 def load_env(path: Path = ENV_FILE) -> None:
-    """Put .env values into os.environ; real environment variables win."""
+    """Put .env values into os.environ; real environment variables win.
+
+    Mit WR_NO_DOTENV=1 (setzen die Tests) wird die Datei gar nicht gelesen."""
+    if os.environ.get("WR_NO_DOTENV") == "1":
+        return
     if not path.exists():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():

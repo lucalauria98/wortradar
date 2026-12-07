@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import profiling
+
 # ─── Konfiguration ────────────────────────────────────────────────────────────
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DB_PATH = DATA_DIR / "wortradar.db"
@@ -61,6 +63,7 @@ class _Conn:
         return sql.replace("?", "%s") if self._pg else sql
 
     def execute(self, sql: str, params=()) -> "_Cur":
+        profiling.count_query()
         if self._pg:
             import psycopg2.extras  # noqa: PLC0415
             cur = self._r.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -69,6 +72,7 @@ class _Conn:
         return _Cur(self._r.execute(sql, params), pg=False)
 
     def executemany(self, sql: str, params_list) -> "_Cur":
+        profiling.count_query()
         if self._pg:
             import psycopg2.extras  # noqa: PLC0415
             cur = self._r.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
