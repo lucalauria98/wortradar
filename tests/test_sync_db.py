@@ -211,3 +211,45 @@ def test_nutzer_zeigt_besitzer_und_titel(dbs, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "u1" in out and "local" in out and "Mein Text" in out and "Alter Text" in out
     assert "ohne Login" in out and "public.documents" in out
+
+
+def _fremder_nutzer(dsn: str, uid: str) -> None:
+    """Dokument samt Zeile/Token, Wissen und Meta eines zweiten Nutzers (eigene Beispieldaten)."""
+    _sql(dsn, "INSERT INTO documents(user_id, title, created_at) VALUES (%s, 'Fremder Text', '2026-01-02')", (uid,))
+    _sql(dsn, "INSERT INTO lines(doc_id, line_no, text) SELECT id, 0, 'A run' FROM documents WHERE user_id = %s", (uid,))
+    _sql(dsn, "INSERT INTO tokens(doc_id, line_no, pos, surface, lemma_id, kind) "
+              "SELECT d.id, 0, 0, 'run', l.id, 'content' FROM documents d, lemmas l "
+              "WHERE d.user_id = %s AND l.lemma = 'run'", (uid,))
+    _sql(dsn, "INSERT INTO knowledge(user_id, lemma_id, status) SELECT %s, id, 'unknown' FROM lemmas WHERE lemma = 'run'",
+         (uid,))
+    _sql(dsn, "INSERT INTO meta(user_id, key, value) VALUES (%s, 'k', 'fremd')", (uid,))
+
+
+def test_nur_nutzer_holt_nur_dessen_zeilen(dbs):
+    src, dst = dbs
+    _fuellen(src, "u1")
+    _fremder_nutzer(src, "u2")
+    _sql(src, "INSERT INTO meta(user_id, key, value) VALUES ('local', 'alt', 'x')")
+    with pytest.raises(SyncAbbruch):                                  # ohne nur_nutzer bleibt der Schutz
+        copy_all(src, dst, "u1", "local")
+    res = copy_all(src, dst, "u1", "local", nur_nutzer=True)
+    assert res["public.documents"] == (1, 1) and res["public.meta"] == (1, 1)
+    assert res["public.lemmas"][0] == 2                               # gemeinsame Tabellen vollständig
+    assert _sql(dst, "SELECT DISTINCT user_id FROM documents", fetch=True) == [("local",)]
+    assert _sql(dst, "SELECT title FROM documents", fetch=True) == [("Mein Text",)]
+    assert _sql(dst, "SELECT count(*) FROM lines", fetch=True) == [(1,)]       # nur die Zeile des eigenen Dokuments
+    assert _sql(dst, "SELECT count(*) FROM tokens", fetch=True) == [(1,)]
+    assert _sql(dst, "SELECT key, value FROM meta", fetch=True) == [("k", "v")]
+    assert _sql(dst, "SELECT DISTINCT user_id FROM knowledge", fetch=True) == [("local",)]
+    # Quelle unverändert
+    assert _sql(src, "SELECT count(*) FROM documents", fetch=True) == [(2,)]
+
+
+def test_zurueck_bricht_ab_wenn_supabase_andere_nutzer_hat(dbs):
+    src, dst = dbs
+    _fuellen(src, "u1")
+    _fremder_nutzer(src, "u2")
+    copy_all(src, dst, "u1", "local", nur_nutzer=True)                # lokal = nur u1
+    with pytest.raises(SyncAbbruch, match="Ziel"):
+        copy_all(dst, src, "local", "u1")                             # würde u2 in der „Supabase“ (src) löschen
+    assert _sql(src, "SELECT count(*) FROM documents", fetch=True) == [(2,)]

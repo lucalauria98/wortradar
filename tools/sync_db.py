@@ -47,6 +47,8 @@ TABLES: list[str] = [
 ]
 # Gibt es in einer älteren Datenbank noch nicht (kommt mit einer späteren Migration).
 OPTIONAL: set[str] = {"songs.app_config"}
+# Kinder von public.documents (keine eigene user_id-Spalte): gehören dem Nutzer des Dokuments.
+DOC_CHILDREN: set[str] = {"public.lines", "public.tokens"}
 # Nicht kopieren, gehört zur Datenbank selbst.
 IGNORED_TABLES: set[str] = {"public.schema_migrations"}
 # Spalte, deren Maximum zeigt, ob sich eine Tabelle seit dem Holen verändert hat (ergänzt die Zeilenzahl).
@@ -166,9 +168,45 @@ def _fremde(found: dict[tuple[str, str], int], erlaubt: set[str]) -> list[tuple[
     return sorted((t, u, n) for (t, u), n in found.items() if u not in erlaubt)
 
 
-def count_rows(cur, table: str) -> int:
-    cur.execute(sql.SQL("SELECT count(*) FROM {}").format(_ident(table)))
+def _nur(cur, table: str, uid: str, nur_nutzer: bool) -> tuple[sql.Composable, tuple]:
+    """WHERE-Teil, der bei `nur_nutzer` nur die Zeilen des Nutzers `uid` auswählt (gemeinsame Tabellen: alles)."""
+    if not nur_nutzer:
+        return sql.SQL(""), ()
+    if table in DOC_CHILDREN:
+        return sql.SQL(" WHERE doc_id IN (SELECT id FROM public.documents WHERE user_id = %s)"), (uid,)
+    if "user_id" in columns(cur, table):
+        return sql.SQL(" WHERE user_id = %s"), (uid,)
+    return sql.SQL(""), ()
+
+
+def count_rows(cur, table: str, uid: str = "", nur_nutzer: bool = False) -> int:
+    where, params = _nur(cur, table, uid, nur_nutzer)
+    cur.execute(sql.SQL("SELECT count(*) FROM {}").format(_ident(table)) + where, params)
     return cur.fetchone()[0]
+
+
+def alle_nutzer(cur, found: dict[tuple[str, str], int]) -> set[str]:
+    """Alle bekannten Nutzer-IDs: aus den Tabellen und (wenn lesbar) aus auth.users."""
+    users = {u for (_, u) in found if u}
+    try:
+        cur.execute("SELECT id::text FROM auth.users")
+        users |= {r[0] for r in cur.fetchall()}
+    except psycopg2.Error:
+        cur.connection.rollback()
+    return users
+
+
+def lexikon_fremde(cur, users: set[str], erlaubt: set[str]) -> list[tuple[str, str, int]]:
+    """public.lexikon ist per Zeilensicherheit nur für den jeweiligen Nutzer sichtbar: je Nutzer einzeln zählen."""
+    out = []
+    if "public.lexikon" not in existing_tables(cur):
+        return out
+    for u in sorted(users - erlaubt):
+        set_identity(cur, u)
+        n = count_rows(cur, "public.lexikon")
+        if n:
+            out.append(("public.lexikon", u, n))
+    return out
 
 
 def marker(cur, table: str) -> str | None:
@@ -196,8 +234,11 @@ def snapshot(dsn: str, uid: str) -> dict:
 
 # ─── Der Kern ────────────────────────────────────────────────────────────────
 def copy_all(src_dsn: str, dst_dsn: str, src_uid: str, dst_uid: str, *, dry_run: bool = False,
-             log=lambda msg: None) -> dict[str, tuple[int, int]]:
+             nur_nutzer: bool = False, log=lambda msg: None) -> dict[str, tuple[int, int]]:
     """Ersetzt alle Daten im Ziel durch die der Quelle (Nutzer-ID src_uid → dst_uid).
+
+    `nur_nutzer`: aus der Quelle nur die Zeilen von src_uid (plus die gemeinsamen Katalog-Tabellen) übernehmen;
+    Daten anderer Nutzer in der Quelle werden weder kopiert noch verändert.
 
     Rückgabe: Tabelle → (Zeilen in der Quelle, Zeilen im Ziel nach dem Kopieren). Bei `dry_run` wird nichts
     migriert oder geschrieben; das Ziel zeigt dann den aktuellen Stand.
@@ -216,14 +257,20 @@ def copy_all(src_dsn: str, dst_dsn: str, src_uid: str, dst_uid: str, *, dry_run:
         fehlt = [t for t in TABLES if t not in s_have and t not in OPTIONAL]
         if fehlt:
             raise SyncAbbruch("Tabellen fehlen in der Quelle: " + ", ".join(fehlt))
-        fremde = _fremde(user_ids(scur, s_tables), {src_uid, ""})
+        found_s = user_ids(scur, s_tables)
+        fremde = [] if nur_nutzer else _fremde(found_s, {src_uid, ""}) + lexikon_fremde(
+            scur, alle_nutzer(scur, found_s), {src_uid, ""})
+        set_identity(scur, src_uid)
         if fremde:
             raise SyncAbbruch(_fremde_text("Quelle", src_uid, fremde))
 
         dst.autocommit = True
         dcur = dst.cursor()
+        set_identity(dcur, dst_uid)              # Zeilensicherheit gilt auch für den Eigentümer: Worker-Sicht
         d_have = existing_tables(dcur)
-        d_fremde = _fremde(user_ids(dcur, [t for t in TABLES if t in d_have]), {dst_uid, ""})
+        found_d = user_ids(dcur, [t for t in TABLES if t in d_have])
+        d_fremde = _fremde(found_d, {dst_uid, ""}) + lexikon_fremde(dcur, alle_nutzer(dcur, found_d), {dst_uid, ""})
+        set_identity(dcur, dst_uid)
         if d_fremde:
             raise SyncAbbruch(_fremde_text("Ziel", dst_uid, d_fremde))
 
@@ -243,7 +290,7 @@ def copy_all(src_dsn: str, dst_dsn: str, src_uid: str, dst_uid: str, *, dry_run:
         if fehlt_d and not dry_run:
             raise SyncAbbruch("Tabellen fehlen im Ziel: " + ", ".join(fehlt_d))
 
-        counts_src = {t: count_rows(scur, t) for t in s_tables}
+        counts_src = {t: count_rows(scur, t, src_uid, nur_nutzer) for t in s_tables}
         if dry_run:
             return {t: (counts_src[t], count_rows(dcur, t) if t in d_have else 0) for t in s_tables}
 
@@ -255,7 +302,7 @@ def copy_all(src_dsn: str, dst_dsn: str, src_uid: str, dst_uid: str, *, dry_run:
             sql.SQL(", ").join(_ident(t) for t in TABLES if t in d_have)))
         try:
             for i, t in enumerate(s_tables):
-                n = _copy_table(src, dst, dcur, t, src_uid, dst_uid, i)
+                n = _copy_table(src, dst, dcur, t, src_uid, dst_uid, i, nur_nutzer)
                 log(f"  {t}: {n} Zeilen")
             _fix_sequences(dcur, s_tables)
             result = {t: (counts_src[t], count_rows(dcur, t)) for t in s_tables}
@@ -278,7 +325,7 @@ def _fremde_text(seite: str, uid: str, fremde: list[tuple[str, str, int]]) -> st
             f"(es würden Daten anderer Nutzer verloren gehen oder vermischt):\n{zeilen}")
 
 
-def _copy_table(src, dst, dcur, table: str, src_uid: str, dst_uid: str, index: int) -> int:
+def _copy_table(src, dst, dcur, table: str, src_uid: str, dst_uid: str, index: int, nur_nutzer: bool = False) -> int:
     scur = src.cursor()
     s_cols, d_cols = columns(scur, table), set(columns(dcur, table))
     cols = [c for c in s_cols if c in d_cols]
@@ -289,7 +336,8 @@ def _copy_table(src, dst, dcur, table: str, src_uid: str, dst_uid: str, index: i
     n = 0
     reader = src.cursor(name=f"sync_{index}")        # serverseitig: große Tabellen nicht komplett in den Speicher
     reader.itersize = 5000
-    reader.execute(query)
+    where, params = _nur(scur, table, src_uid, nur_nutzer)
+    reader.execute(query + where, params)
     while True:
         rows = reader.fetchmany(5000)
         if not rows:
@@ -368,8 +416,8 @@ def _supabase_uid(dsn: str, explicit: str | None) -> str:
         raise SyncAbbruch("In Supabase gibt es keine Nutzerdaten.")
     if len(users) > 1:
         liste = "\n".join(f"  {u}: {n} Zeilen" for u, n in sorted(users.items()))
-        raise SyncAbbruch("In Supabase gibt es mehrere Nutzer-IDs (--nutzer <id> wählt eine; die Prüfung auf "
-                          "fremde Daten bricht dann trotzdem ab):\n" + liste)
+        raise SyncAbbruch("In Supabase gibt es mehrere Nutzer-IDs. Mit `nutzer` ansehen, wem was gehört, dann "
+                          "`holen --nutzer <id>` (holt nur die Daten dieses Nutzers):\n" + liste)
     return next(iter(users))
 
 
@@ -396,7 +444,7 @@ def cmd_holen(args) -> None:
                               "Nur mit --neu, wenn du das wirklich willst.")
         _bestaetigen("Lokalen Stand (inkl. Lernfortschritt) durch Supabase ersetzen?", "LOKAL ÜBERSCHREIBEN")
     print(f"Hole Supabase-Nutzer {uid} → lokal …")
-    result = copy_all(remote, lokal, uid, "local", dry_run=args.trocken, log=print)
+    result = copy_all(remote, lokal, uid, "local", dry_run=args.trocken, nur_nutzer=bool(args.nutzer), log=print)
     print(f"\n  {'Tabelle':<34}{'Quelle':>9}  {'Ziel':>9}\n{_tabelle(result)}")
     if args.trocken:
         print("\nTrockenlauf: nichts geschrieben.")
@@ -427,6 +475,12 @@ def cmd_nutzer(args) -> None:
             for (t, uu), n in sorted(found.items()):
                 if uu == u:
                     print(f"    {t:<28}{n:>6}")
+            if "public.lexikon" in have:                  # nur mit der Sicht des Nutzers sichtbar (Zeilensicherheit)
+                set_identity(cur, u)
+                n_lex = count_rows(cur, "public.lexikon")
+                if n_lex:
+                    print(f"    {'public.lexikon':<28}{n_lex:>6}")
+                set_identity(cur, "")
             for table, col, label in (("public.documents", "title", "Texte"), ("songs.playlists", "title", "Sammlungen")):
                 if table not in have or "user_id" not in columns(cur, table):
                     continue
@@ -515,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lokal", help=f"lokale Datenbank (Standard {LOKAL_DSN})")
     sub = p.add_subparsers(dest="cmd", required=True)
     h = sub.add_parser("holen", help="Supabase → lokal")
-    h.add_argument("--nutzer", help="Supabase-Nutzer-ID erzwingen")
+    h.add_argument("--nutzer", help="nur die Daten dieser Supabase-Nutzer-ID holen (andere Nutzer bleiben unberührt)")
     h.add_argument("--neu", action="store_true", help="vorhandene lokale Daten überschreiben (mit Rückfrage)")
     h.add_argument("--trocken", action="store_true", help="nur prüfen und zählen, nichts schreiben")
     h.set_defaults(fn=cmd_holen)
