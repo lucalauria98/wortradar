@@ -406,6 +406,39 @@ def cmd_holen(args) -> None:
     print("\nFertig. data/sync.json gespeichert.")
 
 
+def cmd_nutzer(args) -> None:
+    """Nur lesen: wem gehören die Daten in Supabase? (Zeilen je Tabelle, ein paar Titel, wenn lesbar die E-Mail)"""
+    raw = open_read(supabase_dsn(), "")
+    try:
+        cur = raw.cursor()
+        have = existing_tables(cur)
+        found = user_ids(cur, [t for t in TABLES if t in have])
+        users = sorted({u for (_, u) in found if u != ""})
+        emails: dict[str, str] = {}
+        try:
+            cur.execute("SELECT id::text, email FROM auth.users")
+            emails = {i: e for i, e in cur.fetchall()}
+        except psycopg2.Error:
+            raw.rollback()
+            set_identity(raw.cursor(), "")
+        for u in users:
+            total = sum(n for (_, uu), n in found.items() if uu == u)
+            print(f"\n{u}  ·  {emails.get(u, 'E-Mail nicht lesbar' if u != 'local' else 'ohne Login (lokaler Modus)')}  ·  {total} Zeilen")
+            for (t, uu), n in sorted(found.items()):
+                if uu == u:
+                    print(f"    {t:<28}{n:>6}")
+            for table, col, label in (("public.documents", "title", "Texte"), ("songs.playlists", "title", "Sammlungen")):
+                if table not in have or "user_id" not in columns(cur, table):
+                    continue
+                cur.execute(sql.SQL("SELECT {} FROM {} WHERE user_id = %s ORDER BY 1 LIMIT 5").format(
+                    sql.Identifier(col), _ident(table)), (u,))
+                titel = [r[0] for r in cur.fetchall()]
+                if titel:
+                    print(f"    {label}: " + " · ".join(str(t)[:40] for t in titel))
+    finally:
+        raw.close()
+
+
 def _veraendert(remote: str, uid: str, alt: dict) -> list[str]:
     jetzt = snapshot(remote, uid)
     diffs = [t for t in sorted(set(jetzt["zeilen"]) | set(alt.get("zeilen", {})))
@@ -487,6 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("--trocken", action="store_true", help="nur prüfen und zählen, nichts schreiben")
     h.set_defaults(fn=cmd_holen)
     sub.add_parser("pruefen", help="vergleichen, nichts schreiben").set_defaults(fn=cmd_pruefen)
+    sub.add_parser("nutzer", help="zeigt, wem die Supabase-Daten gehören (nur lesen)").set_defaults(fn=cmd_nutzer)
     z = sub.add_parser("zurueck", help="lokal → Supabase (mit Sicherung)")
     z.add_argument("--nutzer")
     z.add_argument("--trotzdem", action="store_true", help="auch wenn sich Supabase seit `holen` verändert hat")

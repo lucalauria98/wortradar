@@ -200,3 +200,14 @@ def test_adressen():
     assert sync_db.is_local("postgresql:///wortradar")
     assert not sync_db.is_local("postgresql://u:p@db.example.com:5432/postgres")
     assert sync_db.with_db("postgresql://u:p@h:5432/a", "b") == "postgresql://u:p@h:5432/b"
+
+
+def test_nutzer_zeigt_besitzer_und_titel(dbs, monkeypatch, capsys):
+    src, _ = dbs
+    _fuellen(src, "u1")
+    _sql(src, "INSERT INTO documents(user_id, title, created_at) VALUES ('local', 'Alter Text', '2026-01-01')")
+    monkeypatch.setattr(sync_db, "supabase_dsn", lambda: src)
+    sync_db.cmd_nutzer(None)
+    out = capsys.readouterr().out
+    assert "u1" in out and "local" in out and "Mein Text" in out and "Alter Text" in out
+    assert "ohne Login" in out and "public.documents" in out
