@@ -89,6 +89,27 @@ Welche alte Funktion wo steckt: `docs/FUNKTIONEN.md`. Architektur: `docs/ARCHITE
   (`db.due_counts_by_doc()`) plus optional „alle gemischt". Die FSRS-KARTE
   bleibt aber global (eine Vokabel = eine Karte über alle Songs).
 
+### Verbindungen & Geschwindigkeit (Runde 2, 2026-12-07)
+
+- **Grün-Regel** (`core/coverage.is_green`, `GREEN_P = 0.5`) ist die EINE Quelle dafür, was als „grün = kenne ich“
+  gilt. Text-Ansicht, Deck, Quiz, Unlocks, „Wörter bis 98 %“ und die Top-Wörter nutzen sie: **ein grünes Wort wird nie
+  einzeln abgefragt oder zum Lernen vorgeschlagen.** Die Coverage-Prozentzahl (Σp/N) bleibt davon unberührt.
+  Ein Klick färbt ALLE Vorkommen des Wortes (`setKnown` in `app.js`, Server setzt den gewünschten Zustand).
+- `core/pg.py`: prozessweite Verbindungs-Registry (Verbindungen überleben das Thread-Ende von AnyIO), Lese-Abfragen
+  werden nach Verbindungsabbruch einmal wiederholt, Setup in einem Roundtrip. `core/db.py` (Texte): autocommit,
+  Mehrfach-Schreibvorgänge mit `get_tx()`. Texte-Tabellen haben RLS ohne Policies für `wortradar_app` →
+  `core/db.py` NIE auf `pg.connection()` umstellen.
+- Maßstab für Geschwindigkeit ist die **Abfragezahl pro Seite** (`WR_PROFILE=1`, `core/profiling.py`), nicht
+  Millisekunden. Neue Seiten/Listen: Abfragen bündeln (`= ANY(?)`, `doc_stats_many`), nichts pro Zeile/Dokument/Wort
+  einzeln laden. Tests prüfen das (`tests/test_texte/test_abfragen_buendeln.py`, `tests/test_songs/test_buendeln.py`).
+- Caches (in Tests über `tests/conftest.clear_caches()` geleert): Modell 60 s pro Nutzer, Wort-Pool, Wörterbuchgröße
+  10 min, `llm_available` 30 s, Song-Modellwahl 60 s. Wer Werte ändert, die dahinter stecken, muss den Cache leeren
+  (`vm.save_model`, `db.dict_size_invalidate`, `translate.config_reset`).
+- Bibliothek (`/`) zeigt Texte UND Songs (`songs/library.py`); Titel/Interpret eigener Texte sind bearbeitbar.
+- Admin: `/admin` (`web/admin_routes.py`, `ADMIN_EMAILS`), Song-Modelle in `songs.app_config`.
+- Entwicklung läuft **lokal** (Homebrew-Postgres, DBs `wortradar`/`wr_dev`/`wr_test*`), Daten per
+  `tools/sync_db.py` – siehe `docs/ENTWICKLUNG.md`. Neue Tabellen auch in `tools/sync_db.TABLES` eintragen.
+
 ## Stolperfallen
 
 1. **Supabase: Session pooler**, nicht Transaction pooler (Sitzungsvariablen).

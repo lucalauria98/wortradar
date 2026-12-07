@@ -69,6 +69,14 @@ Schutz in `tests/conftest.py`: Die Tests brechen ab, wenn die Datenbank nicht lo
 `wr_test` beginnt (sie leeren Tabellen!). Die Tests lesen nie die `.env` (`WR_NO_DOTENV=1`, Login und Groq sind
 abgeschaltet).
 
+## Admin-Seite (`/admin`)
+
+Modelle für die **Song-Übersetzung** (Wörter / Zeilen) umschalten und mit drei Beispielzeilen testen (Dauer, Tokens).
+Die Wahl liegt in `songs.app_config` (gilt für alle, 60 s Cache, Standard = `translate.MODEL_FOR`). Zugang: lokal ohne
+Login jeder; mit Supabase-Login nur E-Mails aus `ADMIN_EMAILS` (kommagetrennt, Umgebungsvariable). Mit `WR_PROFILE=1`
+loggt der Worker die Dauer jeder Stufe (`[profil] Worker: …`); Wartezeiten wegen des Groq-Minutenlimits stehen in der
+Statusleiste der Songs-Oberfläche.
+
 ## Datenbank
 
 - Migrationen: `supabase/migrations/NNNN_name.sql`, werden beim Start der Reihe nach angewendet (`core/pg.migrate`).

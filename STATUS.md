@@ -78,7 +78,16 @@ Folgepunkt (nicht im Plan): die Lernkarte `/songs/api/study/…/next` braucht 17
 
 **Phase 7 erledigt (2026-12-07):** Tab-Leiste auch im Wortschatztest (`test_item`/`test_confirm`, Tab „Test“ aktiv), Pause-Banner auch in der Bedeutungsfrage (`test_paused` ohne `pending`-Bedingung), aktive Tabs für Dokument/Deck/Quiz/Unlocks (Bibliothek), Statistik (Profil), Lexikon. `tests/test_texte/test_navigation.py`. 211 Tests grün.
 
-**NÄCHSTER SCHRITT für Sonnet:** Phase 8 (Admin-Seite: Migration `0008_app_config.sql`, `translate.model_for`, `web/admin_routes.py`).
+**Phase 8 erledigt (2026-12-07):** Migration `0008_app_config.sql` (`songs.app_config`), `songs/translate.py`: `model_for(kind)` (Admin-Wahl, 60 s Cache, Standard `MODEL_FOR`), `active_models`, `set_model`, `groq_models`, `benchmark`, `STATUS_HOOK` (Groq-Minutenlimit sichtbar in der Statusleiste), `web/admin_routes.py` + `admin.html` (`/admin`, `ADMIN_EMAILS`), Admin-Link in den Einstellungen, Abschnitt dort umbenannt in „Übersetzung im Texte-Deck“; Worker loggt mit `WR_PROFILE=1` die Dauer je Stufe. `tests/test_songs/test_admin.py`. 229 Tests grün. Klick-Smoketest auf `wr_dev`: Bibliothek 5 Abfragen, Profil 3, `/admin` 2.
+
+**Phase 9 erledigt (2026-12-07):** AGENTS.md (Grün-Regel, Verbindungs-Registry, Abfragezahl als Maßstab, Caches, Admin), `docs/ENTWICKLUNG.md` (Admin, Profiling), STATUS.md.
+
+**Runde 2 ist im Code fertig.** Nächster Schritt liegt bei Luca:
+1. (falls noch nicht geschehen) Phase 0.6: alte App auf Port 8000 beenden, `.venv/bin/python -m tools.sync_db holen --trocken`, dann `holen`, Icon doppelklicken (lokal, mit deinen Daten). Auf Port 8000 und 5256 laufen noch alte Instanzen gegen Supabase.
+2. Lokal durchklicken: Bibliothek (Texte + Songs), Wort mehrfach anklicken, Quiz/Deck/Unlocks, Titel bearbeiten, Wortschatztest mit Tab-Leiste und Pause-Banner, `/admin` (Modell testen).
+3. Wenn alles passt: Phase 10 laut Plan („Online gehen“: `pruefen`, `zurueck`, `bash tools/make_app.sh --online`, mit `WR_PROFILE=1` messen). Sonnet setzt das nicht um.
+
+Offen/Ideen: Lernkarte der Songs braucht 17 Abfragen pro Karte (online ≈ 0,4 s); Deck-Bug „grüne Wörter im Deck“ ist durch die Grün-Regel und das Umfärben aller Vorkommen sehr wahrscheinlich behoben, aber nicht am echten Datensatz bestätigt.
 
 Kernbefunde der Analyse (Details im Plan):
 - Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`
