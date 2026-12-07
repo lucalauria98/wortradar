@@ -1,16 +1,25 @@
 {% extends "base.html" %}
 {% set active = 'import' %}
-{% block title %}Import · WortRadar{% endblock %}
+{% block title %}Hinzufügen · WortRadar{% endblock %}
 {% block body %}
-<h1>➕ Text importieren</h1>
+<h1>➕ Hinzufügen</h1>
+<div class="bigbtns" style="margin-bottom:18px">
+  <span class="btn primary" style="pointer-events:none">📄 Text/Buch</span>
+  <a class="btn" href="/songs/">🎵 Song suchen</a>
+</div>
 <p class="muted">Songtext, Blogpost oder Buch einfügen oder als Datei hochladen
-  (TXT, MD, LRC, SRT, VTT, PDF, EPUB). Bleibt privat auf deinem Konto.</p>
+  (TXT, MD, LRC, SRT, VTT, PDF, EPUB). Bleibt privat auf deinem Konto.
+  Fertige Songs mit Übersetzung, Lernkarten und Zeilen-Übersetzung findest du unter
+  „🎵 Song suchen“ – dort auch deine bisherigen Sammlungen.</p>
 
 {% if error %}<div class="alert err">{{ error }}</div>{% endif %}
 
 <form method="post" action="/import" enctype="multipart/form-data">
   <label>Titel (optional)</label>
   <input type="text" name="title" placeholder="z. B. Mein Lieblingssong">
+
+  <label>Interpret/Autor (optional)</label>
+  <input type="text" name="artist" placeholder="z. B. die Band oder Autor:in">
 
   <label>Typ</label>
   <select name="doc_type">

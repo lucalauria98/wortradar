@@ -187,6 +187,116 @@ def review(card_id: str, rating: int, song_id: str | None = None, duration_ms: i
     return {"state": card.state.value, "due": card.due.isoformat()}
 
 
+def progress_many(playlist_ids: list[str]) -> dict[str, dict]:
+    """Same numbers as `progress()`, but for every playlist in ONE pair of queries
+    instead of looping (avoids N+1 roundtrips on the overview page)."""
+    empty = {"cards": 0, "new": 0, "learning": 0, "known": 0, "due": 0, "tokens": 0, "understood": 0}
+    if not playlist_ids:
+        return {}
+    out = {pid: dict(empty) for pid in playlist_ids}
+    conn = db.connect()
+    now = _now().isoformat()
+    marks = _placeholders(playlist_ids)
+    for r in conn.execute(
+        f"""
+        SELECT ps.playlist_id AS pid, COUNT(*) AS tokens,
+               SUM(CASE WHEN cs.state = 2 THEN 1 ELSE 0 END) AS tokens_known
+        FROM playlist_songs ps
+        JOIN playlists p ON p.id = ps.playlist_id
+        JOIN occurrences o ON o.song_id = ps.song_id
+        LEFT JOIN cards c ON c.word_id = o.word_id AND c.target_lang = p.target_lang
+        LEFT JOIN card_states cs ON cs.card_id = c.id
+        WHERE ps.playlist_id IN ({marks})
+        GROUP BY ps.playlist_id
+        """,
+        playlist_ids,
+    ):
+        tokens = r["tokens"] or 0
+        out[r["pid"]]["tokens"] = tokens
+        out[r["pid"]]["understood"] = round(100 * (r["tokens_known"] or 0) / tokens) if tokens else 0
+    seen: dict[str, set[str]] = {pid: set() for pid in playlist_ids}
+    for r in conn.execute(
+        f"""
+        SELECT DISTINCT ps.playlist_id AS pid, c.id AS card_id, cs.state, cs.due
+        FROM playlist_songs ps
+        JOIN playlists p ON p.id = ps.playlist_id
+        JOIN occurrences o ON o.song_id = ps.song_id
+        JOIN cards c ON c.word_id = o.word_id AND c.target_lang = p.target_lang
+        LEFT JOIN card_states cs ON cs.card_id = c.id
+        WHERE ps.playlist_id IN ({marks})
+        """,
+        playlist_ids,
+    ):
+        pid, cid = r["pid"], r["card_id"]
+        if cid in seen[pid]:
+            continue
+        seen[pid].add(cid)
+        c = out[pid]
+        c["cards"] += 1
+        if r["state"] is None:
+            c["new"] += 1
+        elif r["state"] == State.Review.value:
+            c["known"] += 1
+        else:
+            c["learning"] += 1
+        if r["due"] and r["due"] <= now:
+            c["due"] += 1
+    return out
+
+
+def progress_by_song(song_ids: list[str], target_lang: str) -> dict[str, dict]:
+    """Same numbers as `progress()`, but one dict per song, in one pair of queries
+    instead of looping per song (avoids N+1 roundtrips on the playlist page)."""
+    empty = {"cards": 0, "new": 0, "learning": 0, "known": 0, "due": 0, "tokens": 0, "understood": 0}
+    if not song_ids:
+        return {}
+    out = {sid: dict(empty) for sid in song_ids}
+    conn = db.connect()
+    now = _now().isoformat()
+    marks = _placeholders(song_ids)
+    for r in conn.execute(
+        f"""
+        SELECT o.song_id AS sid, COUNT(*) AS tokens,
+               SUM(CASE WHEN cs.state = 2 THEN 1 ELSE 0 END) AS tokens_known
+        FROM occurrences o
+        LEFT JOIN cards c ON c.word_id = o.word_id AND c.target_lang = ?
+        LEFT JOIN card_states cs ON cs.card_id = c.id
+        WHERE o.song_id IN ({marks})
+        GROUP BY o.song_id
+        """,
+        (target_lang, *song_ids),
+    ):
+        tokens = r["tokens"] or 0
+        out[r["sid"]]["tokens"] = tokens
+        out[r["sid"]]["understood"] = round(100 * (r["tokens_known"] or 0) / tokens) if tokens else 0
+    seen: dict[str, set[str]] = {sid: set() for sid in song_ids}
+    for r in conn.execute(
+        f"""
+        SELECT DISTINCT o.song_id AS sid, c.id AS card_id, cs.state, cs.due
+        FROM occurrences o
+        JOIN cards c ON c.word_id = o.word_id AND c.target_lang = ?
+        LEFT JOIN card_states cs ON cs.card_id = c.id
+        WHERE o.song_id IN ({marks})
+        """,
+        (target_lang, *song_ids),
+    ):
+        sid, cid = r["sid"], r["card_id"]
+        if cid in seen[sid]:
+            continue
+        seen[sid].add(cid)
+        c = out[sid]
+        c["cards"] += 1
+        if r["state"] is None:
+            c["new"] += 1
+        elif r["state"] == State.Review.value:
+            c["known"] += 1
+        else:
+            c["learning"] += 1
+        if r["due"] and r["due"] <= now:
+            c["due"] += 1
+    return out
+
+
 def progress(song_ids: list[str], target_lang: str) -> dict:
     """Counts per song scope; 'understood' = share of the lyrics' tokens whose card is in review."""
     if not song_ids:

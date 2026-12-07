@@ -188,15 +188,20 @@ def library(request: Request):
     for d in db.list_documents():
         s = doc_stats(d["id"])
         docs.append({
-            "id": d["id"], "title": d["title"],
+            "id": d["id"], "title": d["title"], "artist": d["artist"],
             "icon": DOC_TYPES.get(d["doc_type"], "📄"),
             "coverage": s.coverage, "label": coverage_label(s.coverage),
             "words_to_98": s.words_to_98,
         })
+    test = request.session.get("test")
+    test_paused = bool(test) and "seed" in test and not test.get("pending")
     return templates.TemplateResponse(request, "library.html", {
         "request": request, "user": user, "docs": docs,
         "calibrated": vm.is_calibrated(),
         "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None,
+        "test_paused": test_paused,
+        "test_i": test["i"] if test_paused else None,
+        "test_n": len(vm.make_test_items(seed=test["seed"])) if test_paused else None,
     })
 
 
@@ -211,7 +216,7 @@ def import_page(request: Request):
 @app.post("/import")
 async def import_submit(request: Request, title: str = Form(""),
                         doc_type: str = Form("text"), text: str = Form(""),
-                        file: UploadFile | None = None):
+                        artist: str = Form(""), file: UploadFile | None = None):
     if login_required(request) is None:
         return RedirectResponse("/login", status_code=303)
     if file is not None and file.filename:
@@ -224,7 +229,7 @@ async def import_submit(request: Request, title: str = Form(""),
     if not lines:
         return templates.TemplateResponse(request, "import.html", {
             "request": request, "error": "Kein Text erkannt."}, status_code=400)
-    doc_id = ingest_document(title, doc_type, lines)
+    doc_id = ingest_document(title, doc_type, lines, artist)
     return RedirectResponse(f"/doc/{doc_id}", status_code=303)
 
 
@@ -274,7 +279,28 @@ def delete_doc(request: Request, doc_id: int):
     return RedirectResponse("/", status_code=303)
 
 
-# ── Wortschatztest ───────────────────────────────────────────────────────────
+# ── Wortschatztest (3 Level: 15 / 20 / Rest) ────────────────────────────────
+def _test_answers(session: str) -> list[dict]:
+    """Antworten aus der DB, mit dem "Genau"-Modus verrechnet: eine "Kenne ich"-
+    Antwort, deren Bedeutung falsch bestätigt wurde, zählt wie geraten (False)."""
+    out = []
+    for r in db.get_test_answers(session):
+        answer = bool(r["answer"])
+        if answer and r["confirmed"] == 0:
+            answer = False
+        out.append({"zipf": r["zipf"], "pseudo": bool(r["pseudo"]), "answer": answer})
+    return out
+
+
+def _finish_test(request: Request, test: dict) -> HTMLResponse:
+    params = vm.fit_curve(_test_answers(test["session"]))
+    vm.save_model(params)
+    n_reset = vm.reconcile_status_after_calibration(params)
+    request.session["test"] = None
+    return templates.TemplateResponse(request, "test_done.html", {
+        "p": params, "vocab": vm.estimate_vocab_size(params), "n_reset": n_reset})
+
+
 @app.get("/test", response_class=HTMLResponse)
 def test_page(request: Request):
     if login_required(request) is None:
@@ -290,31 +316,59 @@ def test_page(request: Request):
     # Items deterministisch aus dem Seed reproduzieren (nicht im Cookie halten!).
     items = vm.make_test_items(seed=test["seed"])
     i = test["i"]
+    level = test.get("level", 1)
+    pending = test.get("pending")
+    if pending:
+        return templates.TemplateResponse(request, "test_confirm.html", {
+            "pending": pending, "i": i, "n": len(items)})
+    lo, hi = vm.level_bounds(level, len(items))
+    if i < len(items) and i >= hi:
+        # Level fertig, aber noch nicht der ganze Test – Zwischenstand zeigen.
+        params = vm.fit_curve(_test_answers(test["session"]))
+        vm.save_model(params)
+        vm.reconcile_status_after_calibration(params)
+        return templates.TemplateResponse(request, "test_level_done.html", {
+            "level": level, "n_levels": vm.N_LEVELS, "p": params,
+            "vocab": vm.estimate_vocab_size(params), "i": i, "n": len(items)})
     if i < len(items):
         return templates.TemplateResponse(request, "test_item.html", {
-            "item": items[i], "i": i, "n": len(items)})
-    # fertig -> auswerten. Antworten kommen aus der DB, nicht aus dem Cookie.
-    rows = db.get_test_answers(test["session"])
-    answers = [{"zipf": r["zipf"], "pseudo": bool(r["pseudo"]),
-                "answer": bool(r["answer"])} for r in rows]
-    params = vm.fit_curve(answers)
-    vm.save_model(params)
-    request.session["test"] = None
-    return templates.TemplateResponse(request, "test_done.html", {
-        "p": params, "vocab": vm.estimate_vocab_size(params)})
+            "item": items[i], "i": i, "n": len(items),
+            "level": level, "n_levels": vm.N_LEVELS})
+    # ganzer Test fertig -> auswerten. Antworten kommen aus der DB, nicht aus dem Cookie.
+    return _finish_test(request, test)
 
 
 @app.post("/test/start")
 def test_start(request: Request):
     if login_required(request) is None:
         return RedirectResponse("/login", status_code=303)
-    # NUR Seed + Position im Cookie (winzig). Die 48 Wörter werden daraus
+    # NUR Seed + Position im Cookie (winzig). Die Testwörter werden daraus
     # reproduziert, die Antworten landen in der DB-Tabelle test_answers.
     # Verhindert das 4-KB-Cookie-Limit, an dem der Test vorher einfror.
     request.session["test"] = {
-        "seed": secrets.randbelow(2**31), "i": 0,
+        "seed": secrets.randbelow(2**31), "i": 0, "level": 1,
         "session": str(uuid.uuid4())}
     return RedirectResponse("/test", status_code=303)
+
+
+@app.post("/test/continue")
+def test_continue(request: Request):
+    """Weiter ins nächste Level (nach einem Zwischenstand)."""
+    test = request.session.get("test")
+    if test and "seed" in test:
+        test["level"] = min(test.get("level", 1) + 1, vm.N_LEVELS)
+        request.session["test"] = test
+    return RedirectResponse("/test", status_code=303)
+
+
+@app.post("/test/finish")
+def test_finish(request: Request):
+    """Jetzt aufhören (z. B. nach Level 1) – das bisherige Modell bleibt gespeichert."""
+    test = request.session.get("test")
+    if not test or "seed" not in test:
+        return RedirectResponse("/test", status_code=303)
+    login_required(request)
+    return _finish_test(request, test)
 
 
 @app.post("/test/cancel")
@@ -335,9 +389,34 @@ def test_answer(request: Request, known: str = Form(...)):
     if i >= len(items):
         return RedirectResponse("/test", status_code=303)
     it = items[i]
+    if known == "1" and not it["pseudo"]:
+        de = db.dict_lookup([it["word"]]).get(it["word"])
+        options = vm.mc_options(it["word"], it["zipf"], de, seed=test["seed"] + i) if de else None
+        if options:
+            test["pending"] = {"idx": i, "word": it["word"], "zipf": it["zipf"],
+                               "correct": de, "options": options}
+            request.session["test"] = test
+            return RedirectResponse("/test", status_code=303)
     db.save_test_answer(test["session"], it["word"], it["zipf"],
                         it["pseudo"], known == "1")
     test["i"] = i + 1
+    request.session["test"] = test
+    return RedirectResponse("/test", status_code=303)
+
+
+@app.post("/test/confirm")
+def test_confirm(request: Request, picked: str = Form(...)):
+    """Antwort auf die "Genau"-Multiple-Choice-Frage nach einem "Kenne ich"."""
+    test = request.session.get("test")
+    pending = test.get("pending") if test else None
+    if not test or not pending:
+        return RedirectResponse("/test", status_code=303)
+    login_required(request)
+    confirmed = picked == pending["correct"]
+    db.save_test_answer(test["session"], pending["word"], pending["zipf"],
+                        False, True, confirmed=confirmed)
+    test["i"] = pending["idx"] + 1
+    test.pop("pending", None)
     request.session["test"] = test
     return RedirectResponse("/test", status_code=303)
 

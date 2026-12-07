@@ -1,9 +1,20 @@
 {% extends "base.html" %}
+{% set active = 'settings' %}
 {% block title %}Einstellungen · WortRadar{% endblock %}
 {% block body %}
 <div class="topbar"><a href="/" class="muted">← Bibliothek</a><a href="/logout" class="muted">Abmelden</a></div>
 <h1>⚙️ Einstellungen</h1>
 {% include "_flash.html" %}
+
+<h2>🧪 Wortschatztest</h2>
+<div class="card">
+  <p class="muted">{% if calibrated %}Kalibriert · geschätzter Wortschatz ~{{ vocab }} Wörter.
+    {% else %}Noch nicht kalibriert – Texte zeigen grobe Schätzungen, bis du den Test machst.{% endif %}</p>
+  <a class="btn primary" href="/test">🧪 Wortschatztest starten</a>
+</div>
+
+<h2>📊 Statistik</h2>
+<div class="card"><a class="btn" href="/statistik">📊 Statistik ansehen</a></div>
 
 <h2>🤖 Übersetzung (nur offene Modelle)</h2>
 <div class="card">
@@ -15,7 +26,23 @@
         <option value="">Server-Vorgabe</option>
         {% for k, p in providers.items() %}<option value="{{ k }}" {{ 'selected' if own.ai_provider == k }}>{{ p.label }}</option>{% endfor %}
       </select></label>
-    <label>Modell <input name="model" value="{{ own.ai_model }}" placeholder="z. B. openai/gpt-oss-120b · qwen3:8b · mistral-small-latest"></label>
+    <label>Modell <input name="model" id="ai-model" value="{{ own.ai_model }}" placeholder="z. B. openai/gpt-oss-120b · qwen3:8b · mistral-small-latest"></label>
+    <div class="row-btns">
+      <span class="muted small-text">Groq-Presets zum Ausprobieren:</span>
+      <button type="button" class="btn small" data-model="openai/gpt-oss-120b">gpt-oss-120b (genau)</button>
+      <button type="button" class="btn small" data-model="openai/gpt-oss-20b">gpt-oss-20b (schneller)</button>
+      <button type="button" class="btn small" data-model="llama-3.1-8b-instant">llama-3.1-8b-instant (am schnellsten)</button>
+    </div>
+    <script>
+      document.currentScript.closest("form").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-model]");
+        if (!b) return;
+        e.preventDefault();
+        document.getElementById("ai-model").value = b.dataset.model;
+        const prov = document.querySelector("select[name=provider]");
+        if (prov && !prov.value) prov.value = "groq";
+      });
+    </script>
     <label>Adresse (nur Ollama/eigener Anbieter) <input name="url" value="{{ own.ai_url }}" placeholder="https://…/v1/chat/completions"></label>
     <label>API-Key {% if has_key %}<span class="muted">(gespeichert – leer lassen zum Behalten)</span>{% endif %}<input name="key" type="password" autocomplete="off"></label>
     <button class="btn primary">Speichern</button>

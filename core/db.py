@@ -202,9 +202,9 @@ def meta_set_json(key: str, obj) -> None:
 
 
 # ─── documents ────────────────────────────────────────────────────────────────
-def create_document(title: str, doc_type: str) -> int:
-    sql = "INSERT INTO documents(user_id, title, doc_type, created_at) VALUES(?,?,?,?)"
-    params = (_uid(), title, doc_type, now_iso())
+def create_document(title: str, doc_type: str, artist: str | None = None) -> int:
+    sql = "INSERT INTO documents(user_id, title, doc_type, artist, created_at) VALUES(?,?,?,?,?)"
+    params = (_uid(), title, doc_type, artist or None, now_iso())
     with get_conn() as c:
         if _is_pg():
             cur = c.execute(sql + " RETURNING id", params)
@@ -381,6 +381,43 @@ def all_doc_content_counts() -> list:
 
 
 # ─── knowledge ────────────────────────────────────────────────────────────────
+def knowledge_counts() -> dict[str, int]:
+    """Anzahl Lemmata je Status fuer den aktuellen Nutzer, ueber alle Dokumente (Statistik-Seite)."""
+    with get_conn() as c:
+        rows = c.execute(
+            "SELECT status, COUNT(*) AS n FROM knowledge WHERE user_id=? GROUP BY status",
+            (_uid(),),
+        ).fetchall()
+    return {(r["status"] or "untested"): r["n"] for r in rows}
+
+
+def unknown_without_progress() -> list:
+    """Lemmata, die ohne je gelernt worden zu sein (kein FSRS-Fortschritt) explizit
+    auf 'unknown' stehen - z. B. pauschal per "Alle ins Deck" aufgenommen. Kandidaten
+    fuer eine Reconciliation nach einer (neuen) Wortschatztest-Kalibrierung."""
+    with get_conn() as c:
+        return c.execute(
+            """SELECT k.lemma_id, l.zipf FROM knowledge k
+               JOIN lemmas l ON l.id = k.lemma_id
+               WHERE k.user_id = ? AND k.status = 'unknown' AND k.fsrs IS NULL""",
+            (_uid(),),
+        ).fetchall()
+
+
+def reset_status(lemma_ids: list[int]) -> None:
+    """Setzt den Status auf 'ungetestet' (NULL) zurueck - faellt aus allen Decks,
+    bis wieder ein expliziter Status gesetzt wird."""
+    if not lemma_ids:
+        return
+    marks = ",".join("?" * len(lemma_ids))
+    with get_conn() as c:
+        c.execute(
+            f"UPDATE knowledge SET status = NULL, updated_at = ? "
+            f"WHERE user_id = ? AND lemma_id IN ({marks})",
+            (now_iso(), _uid(), *lemma_ids),
+        )
+
+
 def set_status(lemma_id: int, status: str | None) -> None:
     with get_conn() as c:
         c.execute(
@@ -530,13 +567,15 @@ def dict_size() -> int:
 
 # ─── test_answers ─────────────────────────────────────────────────────────────
 def save_test_answer(
-    session: str, word: str, zipf: float, pseudo: bool, answer: bool
+    session: str, word: str, zipf: float, pseudo: bool, answer: bool,
+    confirmed: bool | None = None,
 ):
     with get_conn() as c:
         c.execute(
-            "INSERT INTO test_answers(user_id, session, word, zipf, pseudo, answer) "
-            "VALUES(?,?,?,?,?,?)",
-            (_uid(), session, word, zipf, int(pseudo), int(answer)),
+            "INSERT INTO test_answers(user_id, session, word, zipf, pseudo, answer, confirmed) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (_uid(), session, word, zipf, int(pseudo), int(answer),
+             None if confirmed is None else int(confirmed)),
         )
 
 

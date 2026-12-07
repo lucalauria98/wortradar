@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Statistik · WortRadar{% endblock %}
+{% block body %}
+<div class="topbar"><a href="/einstellungen" class="muted">← Profil</a></div>
+<h1>📊 Statistik</h1>
+
+<h2>📚 Texte</h2>
+<div class="card">
+  <div class="metric">
+    <div><div class="big">{{ known }}</div><div class="muted">Wörter bekannt</div></div>
+    <div><div class="big">{{ learning }}</div><div class="muted">im Lernen</div></div>
+    <div><div class="big">{% if calibrated %}~{{ "{:,}".format(vocab).replace(",", ".") }}{% else %}?{% endif %}</div>
+      <div class="muted">geschätzter Wortschatz</div></div>
+  </div>
+  {% if not calibrated %}<p class="muted">Noch unkalibriert – <a href="/test">Wortschatztest machen</a> für eine
+    genauere Schätzung.</p>{% endif %}
+</div>
+
+<h2>🎵 Songs</h2>
+<div class="card">
+  <div class="metric">
+    <div><div class="big">{{ songs.known }}</div><div class="muted">Karten gelernt</div></div>
+    <div><div class="big">{{ songs.learning }}</div><div class="muted">in Arbeit</div></div>
+    <div><div class="big">{{ songs.due }}</div><div class="muted">heute fällig</div></div>
+  </div>
+  <p class="muted">{{ songs.cards }} Karten insgesamt · {{ songs.new }} noch neu.</p>
+</div>
+
+<h2>🔥 Streak</h2>
+<div class="card center">
+  <p class="muted">Kommt bald – tägliches Lernen wird dann hier sichtbar belohnt.</p>
+</div>
+{% endblock %}

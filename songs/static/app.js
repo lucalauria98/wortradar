@@ -395,8 +395,17 @@ async function viewSong(id, tab = "text") {
 
   $app.replaceChildren(h(`
     <a class="back" href="${s.playlist_id ? `#/p/${s.playlist_id}` : "#/"}">← ${esc(d.playlists?.[0]?.title || "Übersicht")}</a>
-    <h1>${esc(s.title)}</h1>
+    <div class="row" style="align-items:baseline">
+      <h1 class="grow">${esc(s.title)}</h1>
+      <button class="link" data-edit-title title="Titel/Interpret bearbeiten">✎</button>
+    </div>
     <p class="sub">${esc(s.original_artist || s.performer || "")}${s.lyrics_source ? " · Text: " + esc(SOURCE[s.lyrics_source] || s.lyrics_source) : ""}</p>
+    <div class="edit" data-title-form hidden>
+      <label class="small-text muted">Titel<input name="title" value="${esc(s.title)}"></label>
+      <label class="small-text muted">Interpret<input name="artist" value="${esc(s.original_artist || s.performer || "")}"></label>
+      <div class="row"><button class="small primary" data-save-title>Speichern</button><button class="link" data-cancel>Abbrechen</button>
+      <span class="muted small-text">Gilt im gemeinsamen Katalog, für alle mit diesem Song</span></div>
+    </div>
     <div class="row" style="flex-wrap:wrap">${chip(s.status)} ${covText}
       ${d.progress?.cards ? `<a class="btn small primary" href="#/l/song:${s.id}">Lernen</a>` : ""}
       <button class="small" id="replace">Text bearbeiten</button></div>
@@ -452,6 +461,17 @@ async function viewSong(id, tab = "text") {
       } catch (err) { alert(err.message); t.disabled = false; }
     } else if (t.dataset.cancel !== undefined) {
       closeForms();
+    } else if (t.dataset.editTitle !== undefined) {
+      closeForms();
+      const f = $app.querySelector("[data-title-form]");
+      f.hidden = false; f.querySelector("input").focus();
+    } else if (t.dataset.saveTitle !== undefined) {
+      const f = $app.querySelector("[data-title-form]");
+      const val = (n) => f.querySelector(`[name=${n}]`).value;
+      try {
+        await api(`/songs/${id}`, { method: "PUT", body: { title: val("title"), artist: val("artist") } });
+        viewSong(id, tab);
+      } catch (err) { alert(err.message); }
     } else if (t.dataset.editLine) {
       closeForms();
       const f = $app.querySelector(`[data-line-form="${t.dataset.editLine}"]`);

@@ -117,16 +117,32 @@ def languages():
 @app.get("/api/playlists")
 def list_playlists():
     conn = db.connect()
+    playlists = conn.execute("SELECT * FROM playlists ORDER BY created_at DESC").fetchall()
+    ids = [pl["id"] for pl in playlists]
+    progress = srs.progress_many(ids)
+    rows_by_pl: dict[str, list] = {pid: [] for pid in ids}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        for r in conn.execute(
+            f"""
+            SELECT ps.playlist_id, s.id, s.status, st.status AS tr_status
+            FROM playlist_songs ps JOIN songs s ON s.id = ps.song_id
+            LEFT JOIN playlists p ON p.id = ps.playlist_id
+            LEFT JOIN song_translations st ON st.song_id = s.id AND st.target_lang = p.target_lang
+            WHERE ps.playlist_id IN ({marks})
+            """,
+            ids,
+        ):
+            rows_by_pl[r["playlist_id"]].append(r)
     out = []
-    for pl in conn.execute("SELECT * FROM playlists ORDER BY created_at DESC").fetchall():
-        rows = _playlist_songs(pl["id"], pl["target_lang"])
+    for pl in playlists:
+        rows = rows_by_pl.get(pl["id"], [])
         counts: dict[str, int] = {}
         for r in rows:
             st = pipeline.display_status(r["status"], r["tr_status"])
             counts[st] = counts.get(st, 0) + 1
-        song_ids = [r["id"] for r in rows]
-        out.append({**dict(pl), "counts": counts, "songs": len(song_ids),
-                    "progress": srs.progress(song_ids, pl["target_lang"])})
+        out.append({**dict(pl), "counts": counts, "songs": len(rows),
+                    "progress": progress.get(pl["id"], {})})
     return out
 
 
@@ -205,13 +221,16 @@ def delete_playlist(playlist_id: str):
 @app.get("/api/playlists/{playlist_id}")
 def get_playlist(playlist_id: str):
     pl = _playlist(playlist_id)
+    rows = _playlist_songs(playlist_id, pl["target_lang"])
+    ready_ids = [r["id"] for r in rows if r["status"] == "ready"]
+    progress_by_song = srs.progress_by_song(ready_ids, pl["target_lang"])
     songs = []
-    for pos, s in enumerate(_playlist_songs(playlist_id, pl["target_lang"]), 1):
+    for pos, s in enumerate(rows, 1):
         d = {k: s[k] for k in ("id", "title", "original_artist", "source_lang", "lyrics_source", "error", "cover", "isrc")}
         d["position"] = pos
         d["performer"] = s["artist"]
         d["status"] = pipeline.display_status(s["status"], s["tr_status"])
-        d["progress"] = srs.progress([s["id"]], pl["target_lang"]) if s["status"] == "ready" else None
+        d["progress"] = progress_by_song.get(s["id"]) if s["status"] == "ready" else None
         songs.append(d)
     all_ids = [s["id"] for s in songs]
     return {**dict(pl), "songs": songs, "progress": srs.progress(all_ids, pl["target_lang"])}
@@ -392,6 +411,25 @@ def put_lyrics(song_id: str, body: Lyrics):
     if not textproc.clean_lyrics(body.text):
         raise HTTPException(400, "Der Text ist leer")
     pipeline.set_manual_lyrics(song_id, body.text)
+    return {"ok": True}
+
+
+class SongMeta(BaseModel):
+    title: str
+    artist: str | None = None
+
+
+@app.put("/api/songs/{song_id}")
+def put_song_meta(song_id: str, body: SongMeta):
+    """Titel/Interpret korrigieren (gemeinsamer Katalog – gilt für alle, die den Song haben)."""
+    _song(song_id)
+    if not body.title.strip():
+        raise HTTPException(400, "Der Titel darf nicht leer sein")
+    with db.tx() as c:
+        c.execute(
+            "UPDATE songs SET title = ?, artist = ?, updated_at = ? WHERE id = ?",
+            (body.title.strip(), (body.artist or "").strip() or None, db.now(), song_id),
+        )
     return {"ok": True}
 
 

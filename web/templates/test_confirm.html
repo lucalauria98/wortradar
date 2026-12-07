@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% set show_nav = false %}
+{% block title %}Bedeutung · WortRadar{% endblock %}
+{% block body %}
+<div class="bar" style="margin-top:8px">
+  <span style="width: {{ ((i / n)*100)|round(0) }}%"></span></div>
+<p class="muted center">Wort {{ i + 1 }} von {{ n }}</p>
+
+<p class="center muted">Du kennst dieses Wort – was bedeutet es?</p>
+<div class="card"><div class="testword">{{ pending.word }}</div></div>
+
+<form method="post" action="/test/confirm" class="stack">
+  {% for opt in pending.options %}
+  <button class="btn" type="submit" name="picked" value="{{ opt }}">{{ opt }}</button>
+  {% endfor %}
+</form>
+{% endblock %}

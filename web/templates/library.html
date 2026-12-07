@@ -7,7 +7,12 @@
   <span><a href="/unlocks" class="muted">🔓 Unlocks</a> · <a href="/einstellungen" class="muted">⚙️</a></span>
 </div>
 
-{% if not calibrated %}
+{% if test_paused %}
+<div class="alert warn">
+  <strong>Wortschatztest pausiert</strong> bei Wort {{ test_i }}/{{ test_n }} –
+  <a href="/test">weitermachen</a>.
+</div>
+{% elif not calibrated %}
 <div class="alert warn">
   <strong>Noch unkalibriert.</strong> Mach den ~3-Minuten-<a href="/test">Wortschatztest</a>,
   damit die Prognosen zu deinem Wortschatz passen.
@@ -26,7 +31,7 @@
 {% else %}
   {% for d in docs %}
   <a class="card tap" href="/doc/{{ d.id }}">
-    <strong>{{ d.icon }} {{ d.title }}</strong>
+    <strong>{{ d.icon }} {{ d.title }}</strong>{% if d.artist %}<div class="muted small-text">{{ d.artist }}</div>{% endif %}
     <div class="bar"><span style="width: {{ (d.coverage*100)|round(0) }}%"></span></div>
     <div class="muted">{{ "%.0f"|format(d.coverage*100) }}% · {{ d.label }}
       {% if d.words_to_98 > 0 %}· {{ d.words_to_98 }} Wörter bis 98%{% endif %}</div>

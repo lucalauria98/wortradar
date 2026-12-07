@@ -20,6 +20,10 @@
 <div class="alert warn">Du hast bei vielen erfundenen Wörtern „Kenne ich“ getippt –
   die Schätzung ist entsprechend unsicherer.</div>
 {% endif %}
+{% if n_reset %}
+<div class="alert ok">{{ n_reset }} pauschal unbekannte Wörter waren laut diesem Ergebnis
+  eigentlich bekannt – aus den Decks entfernt.</div>
+{% endif %}
 
 <a class="btn primary" href="/">📚 Zur Bibliothek</a>
 <form method="post" action="/test/start"><button class="btn ghost">Test wiederholen</button></form>

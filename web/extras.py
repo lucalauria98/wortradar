@@ -11,6 +11,8 @@ from core import db, dictionary, srs
 from core import vocab_model as vm
 from core.coverage import doc_stats, global_roi_words, quiz_candidates, unlock_words
 from core.nlp import engine_name
+from songs import db as songs_db
+from songs import srs as songs_srs
 
 router = APIRouter()
 templates = None          # wird von web/main.py gesetzt
@@ -233,6 +235,25 @@ def learn_translation(request: Request, lemma: str = Form(...), de: str = Form("
     return _go(f"/learn?doc_id={doc_id}&show=1" if doc_id else "/learn?show=1")
 
 
+# ── Statistik (Motivation; Streak folgt später) ─────────────────────────────
+@router.get("/statistik")
+def statistik(request: Request):
+    if login_required(request) is None:
+        return _go("/login")
+    kc = db.knowledge_counts()
+    pl_ids = [r[0] for r in songs_db.connect().execute("SELECT id FROM playlists")]
+    songs_total = {"cards": 0, "new": 0, "learning": 0, "known": 0, "due": 0}
+    for p in songs_srs.progress_many(pl_ids).values():
+        for k in songs_total:
+            songs_total[k] += p.get(k, 0)
+    return _render(request, "statistik.html", {
+        "known": kc.get("known", 0), "learning": kc.get("learning", 0),
+        "calibrated": vm.is_calibrated(),
+        "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None,
+        "songs": songs_total,
+    })
+
+
 # ── Einstellungen ───────────────────────────────────────────────────────────
 @router.get("/einstellungen")
 def settings(request: Request):
@@ -242,7 +263,9 @@ def settings(request: Request):
     return _render(request, "settings.html", {
         "user": user, "cfg": dictionary.get_ai_config(), "providers": dictionary.PROVIDERS,
         "own": {k: db.meta_get(k) or "" for k in ("ai_provider", "ai_url", "ai_model")},
-        "has_key": bool(db.meta_get("ai_key")), "dict_size": db.dict_size(), "engine": engine_name()})
+        "has_key": bool(db.meta_get("ai_key")), "dict_size": db.dict_size(), "engine": engine_name(),
+        "calibrated": vm.is_calibrated(),
+        "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None})
 
 
 @router.post("/einstellungen/ki")

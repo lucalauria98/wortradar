@@ -42,6 +42,24 @@ PSEUDO_PER_TEST = 6
 # als "unkalibriert" markiert in der UI)
 DEFAULT_A, DEFAULT_B, DEFAULT_G = 1.8, 4.2, 0.0
 
+# 3 Level statt eines langen Tests (Nutzer-Feedback: nicht zu frueh ueberfordern/langweilen).
+# Level 1 reicht fuer eine grobe Kalibrierung, Level 2/3 verfeinern sie.
+LEVEL_SIZES: list[int | None] = [15, 20, None]  # None = der Rest aller Items
+
+
+def level_bounds(level: int, total: int) -> tuple[int, int]:
+    """[lo, hi) Item-Index-Bereich fuer dieses Level (1-basiert)."""
+    lo = 0
+    for lv, size in enumerate(LEVEL_SIZES, start=1):
+        hi = total if size is None else min(total, lo + size)
+        if lv == level:
+            return lo, hi
+        lo = hi
+    return lo, lo
+
+
+N_LEVELS = len(LEVEL_SIZES)
+
 
 # ------------------------------------------------------------ Testpool ----
 def _build_pool() -> dict[str, list[list]]:
@@ -91,6 +109,22 @@ def make_test_items(seed: int | None = None) -> list[dict]:
     return items
 
 
+def mc_options(word: str, zipf: float, correct_de: str, seed: int, n: int = 4) -> list[str] | None:
+    """4 deutsche Bedeutungen zur Auswahl (1 richtige + Distraktoren aus dem gleichen
+    Frequenzband), fuer den "Genau"-Modus. None, wenn zu wenig Distraktoren im
+    Woerterbuch stehen (dann bleibt es bei der einfachen Ja/Nein-Frage)."""
+    band = next((cands for (lo, hi), cands in zip(BANDS, get_pool().values()) if lo <= zipf < hi), [])
+    others = [w for w, _ in band if w != word][:300]  # reicht als Distraktor-Pool, haelt die Abfrage klein
+    de_map = db.dict_lookup(others)
+    pool = sorted({de for de in de_map.values() if de and de.lower() != correct_de.lower()})
+    rng = random.Random(seed)
+    if len(pool) < n - 1:
+        return None
+    options = rng.sample(pool, n - 1) + [correct_de]
+    rng.shuffle(options)
+    return options
+
+
 # ---------------------------------------------------------------- Fit ----
 def _sigmoid(x):
     return 1.0 / (1.0 + np.exp(-x))
@@ -134,6 +168,19 @@ def load_model() -> dict | None:
 
 def is_calibrated() -> bool:
     return load_model() is not None
+
+
+def reconcile_status_after_calibration(params: dict) -> int:
+    """Nach einer (neuen) Kalibrierung: Lemmata, die nur pauschal (nie gelernt,
+    kein FSRS-Fortschritt) auf 'unknown' gesetzt wurden, aber laut dem neuen Modell
+    klar bekannt sind (p >= 0.9), zurueck auf 'ungetestet' setzen - sie fallen dann
+    aus allen Decks. Echte Lernfortschritte bleiben immer unberuehrt. Liefert die
+    Anzahl der zurueckgesetzten Woerter."""
+    candidates = db.unknown_without_progress()
+    ids = [r["lemma_id"] for r in candidates
+           if p_known_from_zipf(r["zipf"] or 0.0, params) >= 0.9]
+    db.reset_status(ids)
+    return len(ids)
 
 
 def p_known_from_zipf(zipf: float, params: dict | None = None) -> float:

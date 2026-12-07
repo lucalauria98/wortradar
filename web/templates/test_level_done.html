@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% set active = 'test' %}
+{% block title %}Level {{ level }} fertig · WortRadar{% endblock %}
+{% block body %}
+<h1>✅ Level {{ level }} von {{ n_levels }} fertig</h1>
+<p class="muted">{{ i }} von {{ n }} Wörtern insgesamt beantwortet.</p>
+
+<div class="card">
+  <div class="metric">
+    <div><div class="big">~{{ "{:,}".format(vocab).replace(",", ".") }}</div>
+      <div class="muted">Wortfamilien (Zwischenstand)</div></div>
+    <div><div class="big">{{ "%.2f"|format(p.b) }}</div>
+      <div class="muted">50%-Schwelle (Zipf)</div></div>
+  </div>
+</div>
+<p class="muted">Der Zwischenstand ist schon gespeichert – du kannst jederzeit aufhören
+  oder weitermachen, um genauer zu werden.</p>
+
+<form method="post" action="/test/continue">
+  <button class="btn primary" type="submit">Weiter zu Level {{ level + 1 }} (genauer)</button>
+</form>
+<form method="post" action="/test/finish">
+  <button class="btn ghost" type="submit">Hier aufhören</button>
+</form>
+{% endblock %}

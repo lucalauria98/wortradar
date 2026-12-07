@@ -4,7 +4,7 @@
 {% block body %}
 <div class="bar" style="margin-top:8px">
   <span style="width: {{ ((i / n)*100)|round(0) }}%"></span></div>
-<p class="muted center">Wort {{ i + 1 }} von {{ n }}</p>
+<p class="muted center">Level {{ level }}/{{ n_levels }} · Wort {{ i + 1 }} von {{ n }}</p>
 
 <div class="card">
   <div class="testword">{{ item.word }}</div>
@@ -20,7 +20,10 @@
     <button class="btn primary" type="submit">✅ Kenne ich</button>
   </form>
 </div>
-<form method="post" action="/test/cancel" style="margin-top:14px">
-  <button class="btn ghost" type="submit">Abbrechen</button>
-</form>
+<div class="row-btns" style="margin-top:14px">
+  <a class="btn ghost" href="/" title="Fortschritt bleibt erhalten, später hier weitermachen">⏸ Pause</a>
+  <form method="post" action="/test/cancel">
+    <button class="btn ghost" type="submit" title="Fortschritt wird verworfen">Ganz abbrechen</button>
+  </form>
+</div>
 {% endblock %}

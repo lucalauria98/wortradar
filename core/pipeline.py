@@ -6,7 +6,7 @@ from .importers import Line
 from .nlp import analyze_lines
 
 
-def ingest_document(title: str, doc_type: str, lines: list[Line]) -> int:
+def ingest_document(title: str, doc_type: str, lines: list[Line], artist: str = "") -> int:
     """Legt ein Dokument an, analysiert alle Zeilen, speichert Tokens.
 
     Liefert die doc_id. Eine Vokabel, die es schon gibt (aus anderen
@@ -16,7 +16,7 @@ def ingest_document(title: str, doc_type: str, lines: list[Line]) -> int:
     if not lines:
         raise ValueError("Der Text enthaelt keine verwertbaren Zeilen.")
 
-    doc_id = db.create_document(title.strip() or "Ohne Titel", doc_type)
+    doc_id = db.create_document(title.strip() or "Ohne Titel", doc_type, artist.strip() or None)
     db.insert_lines(doc_id, lines)
 
     analyzed = analyze_lines([t for (_, t, _) in lines])
