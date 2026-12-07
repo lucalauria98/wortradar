@@ -1,24 +1,31 @@
 // WortRadar – minimales JS. Einziger Zweck: Wörter im Text antippen, um
 // grün<->rot umzuschalten (kenne ich / kenne ich nicht), ohne Seiten-Reload.
+// Alle Vorkommen eines Wortes (gleiche lemma_id) bekommen immer dieselbe Farbe.
+function setKnown(lid, known) {
+  document.querySelectorAll(`.w[data-lid="${CSS.escape(String(lid))}"]`).forEach((el) => {
+    el.classList.toggle('known', known);
+    el.classList.toggle('unknown', !known);
+  });
+}
+
 document.addEventListener('click', async (e) => {
   const w = e.target.closest('.w[data-lid]');
   if (!w) return;
   const lid = w.getAttribute('data-lid');
   const wasKnown = w.classList.contains('known');
-  // Sofortiges optisches Feedback (optimistisch)
-  w.classList.toggle('known');
-  w.classList.toggle('unknown');
+  const wantKnown = !wasKnown;
+  // Sofortiges optisches Feedback (optimistisch) – an ALLEN Stellen, an denen das Wort vorkommt
+  setKnown(lid, wantKnown);
   try {
     const res = await fetch(`/word/${lid}/toggle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ was_known: wasKnown }),
+      body: JSON.stringify({ known: wantKnown }),
     });
     if (!res.ok) throw new Error('toggle failed');
   } catch (err) {
     // Bei Fehler zurückdrehen
-    w.classList.toggle('known');
-    w.classList.toggle('unknown');
+    setKnown(lid, wasKnown);
   }
 });
 
@@ -54,7 +61,7 @@ markBtn.addEventListener('click', async () => {
     body: JSON.stringify({ lemma_ids: ids }),
   });
   if (res.ok) {
-    words.forEach((w) => { w.classList.remove('known'); w.classList.add('unknown'); });
+    ids.forEach((id) => setKnown(id, false));   // alle Vorkommen der markierten Wörter, auch außerhalb der Auswahl
     window.getSelection().removeAllRanges();
     markBtn.style.display = 'none';
   }

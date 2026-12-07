@@ -9,7 +9,7 @@ from fastapi.responses import RedirectResponse
 
 from core import db, dictionary, srs
 from core import vocab_model as vm
-from core.coverage import doc_stats_many, global_roi_words, quiz_candidates, unlock_words
+from core.coverage import GREEN_P, doc_stats_many, global_roi_words, quiz_candidates, unlock_words
 from core.nlp import engine_name
 from songs import db as songs_db
 from songs import srs as songs_srs
@@ -71,7 +71,7 @@ def deck_rows(doc_id: int, include_unsure: bool) -> list[dict]:
     for r in db.doc_lemma_summary(doc_id):
         p = vm.effective_p(r["status"], r["zipf"] or 0.0, params)
         in_deck = r["status"] in ("unknown", "learning") or (
-            include_unsure and r["status"] is None and p < 0.5)
+            include_unsure and r["status"] is None and p < GREEN_P)
         if in_deck:
             seen.add(r["lemma_id"])
             rows.append({**dict(r), "status_de": STATUS_DE[r["status"]]})

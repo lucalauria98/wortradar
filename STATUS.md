@@ -70,7 +70,9 @@ Hinweis: lokal ist der Eigentümer Superuser (RLS egal), bei Supabase greift zus
 **Phase 3 erledigt (2026-12-07):** `songs/api.get_song` (6 Abfragen, egal wie lang der Song; vorher 2 pro Zeile + 1 pro Zeile Abdeckung), `pipeline.coverage`/`coverage_check`, `build_words` (Wörter-IDs im Stapel, `executemany`), `translate_song` (Vorkommen einmal geladen, schreibt nichts bei inzwischen ersetztem Text und meldet den Song dann nicht als fertig), `add_expressions`, `srs.progress` (2 statt 3 Abfragen, optionale `ids`), `srs.next_card(ids=)`, `translate.llm_available` 30 s gecacht, Frontend pollt nur bei sichtbarem Tab alle 5 s, Migration `0007_songs_perf.sql`, `pg.Conn.executemany(page_size=500)`. Golden-Tests (`tests/test_songs/golden_build.py`) belegen identische Ergebnisse. 140 Tests grün. Gemessen lokal bei 60 Zeilen: build_words 16 Abfragen, translate_song 13, get_song 6, /status 0.
 Folgepunkt (nicht im Plan): die Lernkarte `/songs/api/study/…/next` braucht 17 Abfragen pro Karte (online ≈ 0,4 s).
 
-**NÄCHSTER SCHRITT für Sonnet:** Phase 4 (Bug „grüne Wörter werden abgefragt“: `is_green`, Quiz/Unlocks/ROI, Klick färbt alle Vorkommen).
+**Phase 4 erledigt (2026-12-07):** Bug „grüne Wörter werden abgefragt“. `core/coverage.py`: `GREEN_P = 0.5` + `is_green(status, p)` als EINE Regel (`web/main.word_known` und `extras.deck_rows` nutzen sie); Quiz fragt nur rote Wörter (`QUIZ_P_MAX` entfällt), `_compute_stats`-Defizite (= „Wörter bis 98 %“), `unlock_words` und `global_roi_words` überspringen grüne Wörter; Coverage-Prozent unverändert. `web/static/app.js`: Klick schickt `{known: gewünschter Zustand}` und färbt ALLE Vorkommen (`setKnown`), Passage-Markierung ebenso; `toggle_word` setzt den Zustand explizit. `tests/test_texte/test_gruen.py`. 183 Tests grün.
+
+**NÄCHSTER SCHRITT für Sonnet:** Phase 5 (Bibliothek zeigt Texte und Songs: `songs/library.py`, `library.html`, Song-Lernen auffindbar).
 
 Kernbefunde der Analyse (Details im Plan):
 - Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`
@@ -109,6 +111,8 @@ Weiterhin offen aus 2026-12-06: Altdaten-Import, Screenshots, `v2` → `master`.
 - Deck-Bug Punkt 8b (siehe oben) – ungeklärt, braucht Live-Repro.
 
 # Letzte Änderung
+2026-12-07 (7) – Phase 4 der Runde 2: core/coverage.py, web/main.py, web/extras.py, web/static/app.js, web/templates/quiz.html, tests/test_texte/test_gruen.py – Grün-Regel überall, Klick färbt alle Vorkommen.
+
 2026-12-07 (6) – Phase 3 der Runde 2: songs/api.py, songs/pipeline.py, songs/srs.py, songs/translate.py, songs/static/app.js, core/pg.py, supabase/migrations/0007_songs_perf.sql, tests/test_songs/test_buendeln.py + golden_build.py – Songs-API und Worker bündeln.
 
 2026-12-07 (5) – Phase 2 der Runde 2: core/db.py, core/vocab_model.py, core/coverage.py, core/dictionary.py, web/main.py, web/extras.py, tests/conftest.py, tests/test_texte/test_abfragen_buendeln.py – Abfragen bündeln, Caches.

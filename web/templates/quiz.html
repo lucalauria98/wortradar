@@ -2,14 +2,14 @@
 {% block title %}Quiz · {{ doc.title }}{% endblock %}
 {% block body %}
 <div class="topbar"><a href="/doc/{{ doc.id }}" class="muted">← {{ doc.title }}</a></div>
-<h1>❓ Schnell-Quiz</h1>
+<h1>❓ Rote Wörter schnell klären</h1>
 {% include "_flash.html" %}
 {% if not item %}
-  <div class="card center"><p>Nichts zu klären – bei allen Wörtern ist sich das Modell sicher
+  <div class="card center"><p>Nichts zu klären – es gibt keine roten Wörter mehr, bei denen das Modell unsicher ist
     (oder du hast sie schon beantwortet).</p>
     <a class="btn primary" href="/doc/{{ doc.id }}">Zurück zum Text</a></div>
 {% else %}
-  <p class="muted center">Das Modell ist sich bei {{ n }} Wörtern unsicher. Ein schnelles Ja/Nein macht Prognose und Deck genauer.</p>
+  <p class="muted center">{{ n }} rote Wörter im Text, bei denen das Modell unsicher ist. Ein schnelles Ja/Nein macht Prognose und Deck genauer – grüne Wörter werden nie abgefragt.</p>
   <div class="card" style="text-align:center">
     <div class="testword" style="padding:20px 0">{{ item.lemma }}</div>
     <p class="muted">{{ ctx }}</p>

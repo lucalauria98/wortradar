@@ -17,8 +17,22 @@ from .vocab_model import effective_p, load_model
 TARGET_COMFORT = 0.98
 TARGET_OK = 0.95
 
-# Quiz: nur Woerter abfragen, bei denen das Modell unsicher ist
-QUIZ_P_MIN, QUIZ_P_MAX = 0.10, 0.92
+# EINE Regel, was im Text GRÜN heißt (kenne ich) – gilt überall, wo Wörter angezeigt, abgefragt oder zum
+# Lernen vorgeschlagen werden: Status known/ignored ist grün, unknown/learning rot, ohne Status entscheidet der
+# Frequenz-Prior (p >= GREEN_P). Grün angezeigte Wörter werden NIRGENDS einzeln abgefragt oder vorgeschlagen.
+GREEN_P = 0.5
+
+# Quiz: nur ROTE Woerter abfragen, bei denen das Modell nicht ganz sicher ist (ganz seltene bleiben rot)
+QUIZ_P_MIN = 0.10
+
+
+def is_green(status: str | None, p: float) -> bool:
+    """Wird dieses Wort im Text grün (= kenne ich) angezeigt?"""
+    if status in ("known", "ignored"):
+        return True
+    if status in ("unknown", "learning"):
+        return False
+    return p >= GREEN_P
 
 
 @dataclass
@@ -82,7 +96,8 @@ def _compute_stats(summary: list, kinds: dict[str, int], params) -> DocStats:
         if st is None:
             n_untested += 1
         gain = (1.0 - p) * row["cnt"]
-        if gain > 1e-6 and st != "ignored":
+        # nur rote Wörter sind Lernkandidaten (grün angezeigte werden nicht vorgeschlagen)
+        if gain > 1e-6 and st != "ignored" and not is_green(st, p):
             deficits.append((gain, row["lemma_id"]))
 
     coverage = (p_sum / n_tok) if n_tok else 1.0
@@ -167,9 +182,9 @@ def unlock_words(doc_id: int, target: float = TARGET_COMFORT) -> list[dict]:
     stats = _compute_stats(rows, db.doc_kind_counts(doc_id), params)
     scored = []
     for r in rows:
-        if r["status"] in ("known", "ignored"):
-            continue
         p = effective_p(r["status"], r["zipf"] or 0.0, params)
+        if is_green(r["status"], p):
+            continue
         gain = (1.0 - p) * r["cnt"]
         if gain > 1e-6:
             scored.append({
@@ -191,8 +206,9 @@ def unlock_words(doc_id: int, target: float = TARGET_COMFORT) -> list[dict]:
 
 
 def quiz_candidates(doc_id: int, limit: int = 60) -> list[dict]:
-    """Woerter dieses Dokuments, die das Quiz klaeren sollte: ohne expliziten
-    Status und mit unsicherem Prior. Sortiert nach Wichtigkeit im Dokument."""
+    """Woerter dieses Dokuments, die das Quiz klaeren sollte: ROTE Woerter ohne expliziten
+    Status (Prior < GREEN_P), aber nicht ganz aussichtslos (p >= QUIZ_P_MIN).
+    Sortiert nach Wichtigkeit im Dokument."""
     params = load_model()
     rows = db.doc_lemma_summary(doc_id)
     cands = []
@@ -200,7 +216,7 @@ def quiz_candidates(doc_id: int, limit: int = 60) -> list[dict]:
         if r["status"] is not None:
             continue
         p = effective_p(None, r["zipf"] or 0.0, params)
-        if QUIZ_P_MIN <= p <= QUIZ_P_MAX:
+        if p >= QUIZ_P_MIN and not is_green(None, p):
             cands.append({
                 "lemma_id": r["lemma_id"], "lemma": r["lemma"],
                 "cnt": r["cnt"], "zipf": r["zipf"], "p": p,
@@ -220,7 +236,7 @@ def global_roi_words(limit: int = 50) -> list[dict]:
         if r["status"] in ("known", "ignored", "learning"):
             continue
         p = effective_p(r["status"], r["zipf"] or 0.0, params)
-        if p >= 0.9:
+        if is_green(r["status"], p):
             continue
         e = agg.setdefault(r["lemma_id"], {
             "lemma_id": r["lemma_id"], "lemma": r["lemma"],

@@ -33,7 +33,7 @@ _config.load_env()          # .env im Projektordner (lokal); echte Umgebungsvari
 
 from core import auth, db, dictionary, profiling, srs  # noqa: E402
 from core import vocab_model as vm  # noqa: E402
-from core.coverage import doc_analysis, doc_stats_many, unlock_words  # noqa: E402
+from core.coverage import doc_analysis, doc_stats_many, is_green, unlock_words  # noqa: E402
 from core.importers import parse_pasted, parse_upload  # noqa: E402
 from core.pipeline import ingest_document  # noqa: E402
 from songs import pipeline as songs_pipeline  # noqa: E402
@@ -103,13 +103,8 @@ def login_required(request: Request) -> dict | None:
 
 
 def word_known(tok: dict) -> bool:
-    """Binär grün/rot – gleiche Regel wie im alten UI."""
-    st = tok["status"]
-    if st in ("known", "ignored"):
-        return True
-    if st in ("unknown", "learning"):
-        return False
-    return tok["p"] >= 0.5
+    """Binär grün/rot – die eine Regel steht in core.coverage.is_green."""
+    return is_green(tok["status"], tok["p"])
 
 
 def coverage_label(c: float) -> str:
@@ -268,12 +263,15 @@ def document(request: Request, doc_id: int):
 
 @app.post("/word/{lemma_id}/toggle")
 async def toggle_word(request: Request, lemma_id: int):
-    """Ein Klick dreht die Farbe um: known<->unknown. Liefert neuen Zustand."""
+    """Setzt den vom Client gewünschten Zustand: {"known": true} -> bekannt, false -> unbekannt (ins Deck).
+
+    Der Client färbt dabei ALLE Vorkommen des Wortes um, deshalb schickt er den gewünschten Zustand und nicht
+    „was er gerade sieht“. Alt: {"was_known": …} dreht um (nur noch als Rückfallebene)."""
     login_required(request)
     body = await request.json()
-    was_known = bool(body.get("was_known"))
-    db.set_status(lemma_id, "known" if not was_known else "unknown")
-    return JSONResponse({"known": not was_known})
+    known = bool(body["known"]) if "known" in body else not bool(body.get("was_known"))
+    db.set_status(lemma_id, "known" if known else "unknown")
+    return JSONResponse({"known": known})
 
 
 @app.post("/words/unknown")
