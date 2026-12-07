@@ -257,6 +257,17 @@ def delete_document(doc_id: int) -> None:
         )
 
 
+def update_document_meta(doc_id: int, title: str, artist: str | None) -> bool:
+    """Ändert Titel und Interpret eines EIGENEN Dokuments. Leerer Titel = keine Änderung. True, wenn geändert."""
+    title = (title or "").strip()
+    if not title:
+        return False
+    with get_conn() as c:
+        cur = c.execute("UPDATE documents SET title=?, artist=? WHERE id=? AND user_id=? RETURNING id",
+                        (title, (artist or "").strip() or None, doc_id, _uid()))
+        return cur.fetchone() is not None
+
+
 def list_documents() -> list:
     with get_conn() as c:
         return c.execute(

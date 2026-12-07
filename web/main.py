@@ -287,6 +287,14 @@ async def mark_unknown(request: Request):
     return JSONResponse({"marked": len(ids)})
 
 
+@app.post("/doc/{doc_id}/meta")
+def edit_doc_meta(request: Request, doc_id: int, title: str = Form(""), artist: str = Form("")):
+    if login_required(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    db.update_document_meta(doc_id, title, artist)
+    return RedirectResponse(f"/doc/{doc_id}", status_code=303)
+
+
 @app.post("/doc/{doc_id}/delete")
 def delete_doc(request: Request, doc_id: int):
     if login_required(request) is None:

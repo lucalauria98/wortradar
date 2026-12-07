@@ -11,6 +11,14 @@
 
 <h1>{{ icon }} {{ doc.title }}</h1>
 {% if doc.artist %}<p class="muted" style="margin-top:-8px">{{ doc.artist }}</p>{% endif %}
+<details class="muted" style="margin:-4px 0 12px">
+  <summary style="cursor:pointer">✎ Titel/Interpret bearbeiten</summary>
+  <form method="post" action="/doc/{{ doc.id }}/meta" style="margin-top:8px">
+    <input type="text" name="title" value="{{ doc.title }}" placeholder="Titel" required>
+    <input type="text" name="artist" value="{{ doc.artist or '' }}" placeholder="Interpret (optional)">
+    <button class="btn" style="margin-top:6px">Speichern</button>
+  </form>
+</details>
 
 <div class="card">
   <div class="metric">
