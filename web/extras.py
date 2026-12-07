@@ -9,7 +9,7 @@ from fastapi.responses import RedirectResponse
 
 from core import db, dictionary, srs
 from core import vocab_model as vm
-from core.coverage import doc_stats, global_roi_words, quiz_candidates, unlock_words
+from core.coverage import doc_stats_many, global_roi_words, quiz_candidates, unlock_words
 from core.nlp import engine_name
 from songs import db as songs_db
 from songs import srs as songs_srs
@@ -177,7 +177,9 @@ def deck_all(request: Request, doc_id: int):
 def unlocks(request: Request):
     if login_required(request) is None:
         return _go("/login")
-    ranked = sorted(((d, doc_stats(d["id"])) for d in db.list_documents()),
+    rows = db.list_documents()
+    stats = doc_stats_many([d["id"] for d in rows])
+    ranked = sorted(((d, stats[d["id"]]) for d in rows),
                     key=lambda x: (x[1].words_to_98, -x[1].coverage))
     docs = [{"doc": d, "s": s, "icon": DOC_TYPES.get(d["doc_type"], "📄"),
              "words": unlock_words(d["id"]) if s.words_to_98 else []} for d, s in ranked]
@@ -260,10 +262,11 @@ def settings(request: Request):
     user = login_required(request)
     if user is None:
         return _go("/login")
+    own = db.meta_get_many(["ai_provider", "ai_url", "ai_model", "ai_key"])
     return _render(request, "settings.html", {
         "user": user, "cfg": dictionary.get_ai_config(), "providers": dictionary.PROVIDERS,
-        "own": {k: db.meta_get(k) or "" for k in ("ai_provider", "ai_url", "ai_model")},
-        "has_key": bool(db.meta_get("ai_key")), "dict_size": db.dict_size(), "engine": engine_name(),
+        "own": {k: own[k] or "" for k in ("ai_provider", "ai_url", "ai_model")},
+        "has_key": bool(own["ai_key"]), "dict_size": db.dict_size(), "engine": engine_name(),
         "calibrated": vm.is_calibrated(),
         "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None})
 
@@ -329,7 +332,7 @@ async def settings_dict_upload(request: Request, file: UploadFile):
 def settings_reset_calibration(request: Request):
     if login_required(request) is None:
         return _go("/login")
-    db.meta_set_json("vocab_model", None)
+    vm.save_model(None)
     _flash(request, "Kalibrierung entfernt – Wortschatztest einfach neu machen.")
     return _go("/einstellungen")
 
@@ -344,6 +347,7 @@ def settings_delete_mine(request: Request, confirm: str = Form("")):
         _flash(request, "Zum Bestätigen LÖSCHEN eintippen.", "warn")
         return _go("/einstellungen")
     db.delete_all_user_data()
+    vm.forget_model_cache()
     from songs import db as songs_db  # noqa: PLC0415
     with songs_db.tx() as c:
         for t in ("reviews", "card_states", "playlists", "settings"):

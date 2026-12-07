@@ -51,21 +51,17 @@ class DocStats:
     words_to_95: int
 
 
-def _lemma_p_map(doc_id: int, params) -> tuple[dict[int, float], list]:
-    """p_known je Inhaltslemma des Dokuments + die Summary-Zeilen."""
-    summary = db.doc_lemma_summary(doc_id)
-    lemma_p = {
+def _lemma_p_map(summary: list, params) -> dict[int, float]:
+    """p_known je Inhaltslemma aus den Summary-Zeilen."""
+    return {
         r["lemma_id"]: effective_p(r["status"], r["zipf"] or 0.0, params)
         for r in summary
     }
-    return lemma_p, summary
 
 
-def doc_stats(doc_id: int) -> DocStats:
-    """Schnelle Statistik auf Lemma-Ebene (laedt keine Einzeltokens)."""
-    params = load_model()
-    lemma_p, summary = _lemma_p_map(doc_id, params)
-    kinds = db.doc_kind_counts(doc_id)
+def _compute_stats(summary: list, kinds: dict[str, int], params) -> DocStats:
+    """Reine Rechnung (keine DB): Statistik aus Lemma-Zeilen (lemma_id, zipf, status, cnt), den Token-Arten
+    des Dokuments und den Modellparametern."""
     n_easy = kinds.get("function", 0) + kinds.get("proper", 0)
 
     p_sum = float(n_easy)
@@ -73,7 +69,7 @@ def doc_stats(doc_id: int) -> DocStats:
     n_unknown = n_learning = n_known = n_untested = 0
     deficits: list[tuple[float, int]] = []
     for row in summary:
-        p = lemma_p[row["lemma_id"]]
+        p = effective_p(row["status"], row["zipf"] or 0.0, params)
         p_sum += p * row["cnt"]
         n_tok += row["cnt"]
         st = row["status"]
@@ -113,11 +109,31 @@ def doc_stats(doc_id: int) -> DocStats:
     )
 
 
-def doc_analysis(doc_id: int) -> tuple[list[LineView], DocStats]:
-    """Zeilenansicht (mit Wort-p und Ampel) + Statistik."""
+def doc_stats(doc_id: int) -> DocStats:
+    """Schnelle Statistik auf Lemma-Ebene (laedt keine Einzeltokens)."""
     params = load_model()
-    stats = doc_stats(doc_id)
-    lemma_p, _ = _lemma_p_map(doc_id, params)
+    return _compute_stats(db.doc_lemma_summary(doc_id), db.doc_kind_counts(doc_id), params)
+
+
+def doc_stats_many(doc_ids: list[int]) -> dict[int, DocStats]:
+    """Statistik für mehrere eigene Dokumente mit 2 Abfragen (statt 3 je Dokument). Gleiches Ergebnis wie
+    doc_stats(); die Zahl der Abfragen hängt nicht von der Zahl der Dokumente ab."""
+    if not doc_ids:
+        return {}
+    params = load_model()
+    by_doc: dict[int, list] = {}
+    for r in db.lemma_stats_for_docs(doc_ids):
+        by_doc.setdefault(r["doc_id"], []).append(r)
+    kinds = db.kind_counts_for_docs(doc_ids)
+    return {d: _compute_stats(by_doc.get(d, []), kinds.get(d, {}), params) for d in doc_ids}
+
+
+def doc_analysis(doc_id: int) -> tuple[list[LineView], DocStats]:
+    """Zeilenansicht (mit Wort-p und Ampel) + Statistik. Lädt Summary, Token-Arten und Modell nur einmal."""
+    params = load_model()
+    summary = db.doc_lemma_summary(doc_id)
+    stats = _compute_stats(summary, db.doc_kind_counts(doc_id), params)
+    lemma_p = _lemma_p_map(summary, params)
     lines = {r["line_no"]: LineView(r["line_no"], r["text"], r["t_start"])
              for r in db.get_lines(doc_id)}
 
@@ -147,8 +163,8 @@ def doc_analysis(doc_id: int) -> tuple[list[LineView], DocStats]:
 def unlock_words(doc_id: int, target: float = TARGET_COMFORT) -> list[dict]:
     """Die konkreten Woerter, die dieses Dokument bis zum Ziel freischalten."""
     params = load_model()
-    stats = doc_stats(doc_id)
     rows = db.doc_lemma_summary(doc_id)
+    stats = _compute_stats(rows, db.doc_kind_counts(doc_id), params)
     scored = []
     for r in rows:
         if r["status"] in ("known", "ignored"):

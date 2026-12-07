@@ -12,6 +12,7 @@ import contextvars
 import json
 import os
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -204,6 +205,20 @@ def meta_set(key: str, value) -> None:
         )
 
 
+def meta_get_many(keys: list[str]) -> dict[str, str | None]:
+    """Mehrere Meta-Werte mit EINER Abfrage. Fehlende Schlüssel -> None."""
+    out: dict[str, str | None] = {k: None for k in keys}
+    if not keys:
+        return out
+    with get_conn() as c:
+        rows = c.execute(
+            "SELECT key, value FROM meta WHERE user_id=? AND key = ANY(?)", (_uid(), list(keys))
+        ).fetchall()
+    for r in rows:
+        out[r["key"]] = r["value"]
+    return out
+
+
 def meta_get_json(key: str, default=None):
     raw = meta_get(key)
     if raw is None:
@@ -360,6 +375,44 @@ def doc_lemma_summary(doc_id: int) -> list:
                ORDER BY cnt DESC, l.zipf DESC""",
             (_uid(), doc_id),
         ).fetchall()
+
+
+def lemma_stats_for_docs(doc_ids: list[int]) -> list:
+    """Inhaltslemmata mehrerer (eigener) Dokumente in EINER Abfrage: doc_id, lemma_id, zipf, status, cnt.
+    Genau die Felder, die coverage._compute_stats braucht (ohne Text/Übersetzung)."""
+    if not doc_ids:
+        return []
+    uid = _uid()
+    with get_conn() as c:
+        return c.execute(
+            """SELECT t.doc_id, l.id AS lemma_id, l.zipf, k.status, COUNT(*) AS cnt
+               FROM tokens t
+               JOIN documents doc    ON doc.id = t.doc_id AND doc.user_id = ?
+               JOIN lemmas l         ON l.id = t.lemma_id
+               LEFT JOIN knowledge k ON k.lemma_id = l.id AND k.user_id = ?
+               WHERE t.doc_id = ANY(?) AND t.kind = 'content'
+               GROUP BY t.doc_id, l.id, l.zipf, k.status""",
+            (uid, uid, list(doc_ids)),
+        ).fetchall()
+
+
+def kind_counts_for_docs(doc_ids: list[int]) -> dict[int, dict[str, int]]:
+    """Token-Arten je Dokument (content/function/proper) für mehrere eigene Dokumente in EINER Abfrage."""
+    if not doc_ids:
+        return {}
+    with get_conn() as c:
+        rows = c.execute(
+            """SELECT t.doc_id, t.kind, COUNT(*) AS n
+               FROM tokens t
+               JOIN documents doc ON doc.id = t.doc_id AND doc.user_id = ?
+               WHERE t.doc_id = ANY(?)
+               GROUP BY t.doc_id, t.kind""",
+            (_uid(), list(doc_ids)),
+        ).fetchall()
+    out: dict[int, dict[str, int]] = {}
+    for r in rows:
+        out.setdefault(r["doc_id"], {})[r["kind"]] = r["n"]
+    return out
 
 
 def doc_marked_function_lemmas(doc_id: int) -> list:
@@ -568,12 +621,29 @@ def dict_store(entries: dict[str, str], source: str) -> int:
         sql = "INSERT INTO dictionary(lemma, de, source) VALUES(?,?,?) ON CONFLICT(lemma) DO NOTHING"
     with get_tx() as c:
         c.executemany(sql, rows)
+    dict_size_invalidate()
     return len(rows)
 
 
+# Das Wörterbuch ist für alle Nutzer gemeinsam und ändert sich selten; COUNT(*) über ~500k Zeilen ist teuer.
+_DICT_SIZE_TTL = 600.0
+_dict_size_cache: tuple[float, int] | None = None
+
+
+def dict_size_invalidate() -> None:
+    global _dict_size_cache
+    _dict_size_cache = None
+
+
 def dict_size() -> int:
+    global _dict_size_cache
+    hit = _dict_size_cache
+    if hit is not None and time.monotonic() - hit[0] < _DICT_SIZE_TTL:
+        return hit[1]
     with get_conn() as c:
-        return c.execute("SELECT COUNT(*) AS n FROM dictionary").fetchone()["n"]
+        n = c.execute("SELECT COUNT(*) AS n FROM dictionary").fetchone()["n"]
+    _dict_size_cache = (time.monotonic(), n)
+    return n
 
 
 # ─── test_answers ─────────────────────────────────────────────────────────────

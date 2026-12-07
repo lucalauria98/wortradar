@@ -44,8 +44,17 @@ def _schema():
     pg.migrate()
 
 
+def clear_caches() -> None:
+    """Prozess-Caches leeren, damit ein Test nie Werte des vorherigen sieht (Modell, Wörterbuchgröße …)."""
+    from core import db, vocab_model  # noqa: PLC0415
+
+    vocab_model.forget_model_cache()
+    db.dict_size_invalidate()
+
+
 def truncate(sql_tables: str) -> None:
     raw = psycopg2.connect(pg.dsn())
     raw.autocommit = True
     raw.cursor().execute(f"TRUNCATE {sql_tables} RESTART IDENTITY CASCADE")
     raw.close()
+    clear_caches()

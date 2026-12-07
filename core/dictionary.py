@@ -259,24 +259,25 @@ def get_ai_config() -> dict:
     Umgebung: GROQ_API_KEY · OLLAMA_URL (bzw. WORTRADAR_OLLAMA=1) · AI_URL + AI_KEY + AI_MODEL
     """
     import os
-    prov = (db.meta_get("ai_provider") or "").strip()
+    m = db.meta_get_many(["ai_provider", "ai_url", "ai_key", "ai_model", "groq_key", "groq_model"])
+    prov = (m["ai_provider"] or "").strip()
     if prov in ("ollama", "eigen") and not custom_ai_allowed():
         prov = ""          # online: keine frei wählbaren Adressen (Schutz vor SSRF)
     if prov in PROVIDERS:
         base = PROVIDERS[prov]
-        url = base["url"] if prov == "groq" else (db.meta_get("ai_url") or base["url"])
+        url = base["url"] if prov == "groq" else (m["ai_url"] or base["url"])
         cfg = {"provider": prov,
                "url": url.strip(),
-               "key": (db.meta_get("ai_key") or "").strip(),
-               "model": (db.meta_get("ai_model") or base["model"]).strip()}
+               "key": (m["ai_key"] or "").strip(),
+               "model": (m["ai_model"] or base["model"]).strip()}
         if prov == "groq" and not cfg["key"]:
             cfg["key"] = os.environ.get("GROQ_API_KEY", "").strip()
         if cfg["url"] and cfg["model"] and (cfg["key"] or prov != "groq"):
             return cfg
-    groq_key = (db.meta_get("groq_key") or os.environ.get("GROQ_API_KEY") or "").strip()
+    groq_key = (m["groq_key"] or os.environ.get("GROQ_API_KEY") or "").strip()
     if groq_key:
         return {"provider": "groq", "url": GROQ_URL, "key": groq_key,
-                "model": db.meta_get("groq_model") or os.environ.get("GROQ_MODEL") or GROQ_DEFAULT_MODEL}
+                "model": m["groq_model"] or os.environ.get("GROQ_MODEL") or GROQ_DEFAULT_MODEL}
     if os.environ.get("AI_URL") and os.environ.get("AI_MODEL"):
         return {"provider": "eigen", "url": os.environ["AI_URL"], "key": os.environ.get("AI_KEY", ""),
                 "model": os.environ["AI_MODEL"]}

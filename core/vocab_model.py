@@ -17,8 +17,10 @@ den Prior pro Wort. Je mehr du interagierst, desto genauer wird alles.
 """
 from __future__ import annotations
 
+import functools
 import math
 import random
+import time
 
 import numpy as np
 from scipy.optimize import minimize
@@ -86,11 +88,19 @@ def _build_pool() -> dict[str, list[list]]:
     return pool
 
 
+_POOL: dict[str, list[list]] | None = None
+
+
 def get_pool() -> dict[str, list[list]]:
+    """Testpool (40k-Wortliste aus wordfreq, für alle Nutzer identisch): einmal pro Prozess aus der DB laden."""
+    global _POOL
+    if _POOL is not None:
+        return _POOL
     pool = db.meta_get_json("test_pool")
     if not pool:
         pool = _build_pool()
         db.meta_set_json("test_pool", pool)
+    _POOL = pool
     return pool
 
 
@@ -158,12 +168,29 @@ def fit_curve(answers: list[dict]) -> dict:
     return {"a": a, "b": b, "g": g, "n_real": len(real), "n_pseudo": len(pseudo)}
 
 
-def save_model(params: dict) -> None:
+# Modell je Nutzer, 60 s im Speicher: fast jede Seite braucht es (Bibliothek, Dokument, Quiz, Einstellungen).
+# Alle Schreibzugriffe gehen über save_model()/forget_model_cache() – nie meta_set_json("vocab_model") direkt.
+_MODEL_TTL = 60.0
+_model_cache: dict[str, tuple[float, dict | None]] = {}
+
+
+def forget_model_cache() -> None:
+    _model_cache.clear()
+
+
+def save_model(params: dict | None) -> None:
     db.meta_set_json("vocab_model", params)
+    _model_cache[db._uid()] = (time.monotonic(), dict(params) if params else None)
 
 
 def load_model() -> dict | None:
-    return db.meta_get_json("vocab_model")
+    uid = db._uid()
+    hit = _model_cache.get(uid)
+    if hit is not None and time.monotonic() - hit[0] < _MODEL_TTL:
+        return dict(hit[1]) if hit[1] else None
+    params = db.meta_get_json("vocab_model")
+    _model_cache[uid] = (time.monotonic(), dict(params) if params else None)
+    return params
 
 
 def is_calibrated() -> bool:
@@ -207,6 +234,17 @@ def effective_p(status: str | None, zipf: float, params: dict | None = None) -> 
 
 
 # ------------------------------------------------- Wortschatz-Schaetzung ----
+@functools.lru_cache(maxsize=64)
+def _prior_sum(a: float, b: float) -> int:
+    """Summe der Priors über den Testpool – hängt nur von a und b ab (g geht nicht in den Prior ein)."""
+    params = {"a": a, "b": b, "g": 0.0}
+    total = 0.0
+    for band in get_pool().values():
+        for _, z in band:
+            total += p_known_from_zipf(z, params)
+    return int(total)
+
+
 def estimate_vocab_size(params: dict | None = None) -> int:
     """Grobe Schaetzung der gekannten Wortfamilien: Summe der Priors ueber
     die Grundformen der 40k haeufigsten Woerter."""
@@ -214,10 +252,5 @@ def estimate_vocab_size(params: dict | None = None) -> int:
         params = load_model()
     if params is None:
         return 0
-    pool = get_pool()
-    total = 0.0
-    for band in pool.values():
-        for _, z in band:
-            total += p_known_from_zipf(z, params)
     # Funktions-/Kernwortschatz, der im Pool bewusst fehlt, pauschal dazu
-    return int(total) + len(FUNCTION_WORDS)
+    return _prior_sum(float(params["a"]), float(params["b"])) + len(FUNCTION_WORDS)

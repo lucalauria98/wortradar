@@ -33,7 +33,7 @@ _config.load_env()          # .env im Projektordner (lokal); echte Umgebungsvari
 
 from core import auth, db, dictionary, profiling, srs  # noqa: E402
 from core import vocab_model as vm  # noqa: E402
-from core.coverage import doc_analysis, doc_stats, unlock_words  # noqa: E402
+from core.coverage import doc_analysis, doc_stats_many, unlock_words  # noqa: E402
 from core.importers import parse_pasted, parse_upload  # noqa: E402
 from core.pipeline import ingest_document  # noqa: E402
 from songs import pipeline as songs_pipeline  # noqa: E402
@@ -200,8 +200,10 @@ def library(request: Request):
     if user is None:
         return RedirectResponse("/login", status_code=303)
     docs = []
-    for d in db.list_documents():
-        s = doc_stats(d["id"])
+    rows = db.list_documents()
+    stats = doc_stats_many([d["id"] for d in rows])
+    for d in rows:
+        s = stats[d["id"]]
         docs.append({
             "id": d["id"], "title": d["title"], "artist": d["artist"],
             "icon": DOC_TYPES.get(d["doc_type"], "📄"),

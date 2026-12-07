@@ -65,7 +65,9 @@ Hinweis: lokal ist der Eigentümer Superuser (RLS egal), bei Supabase greift zus
 
 **Phase 1 erledigt (2026-12-07):** `core/pg.py` Registry statt `threading.local` (Verbindungen überleben Thread-Ende, Wiederholung von Lese-Abfragen nach Abbruch, ein Roundtrip für search_path+Rolle), `core/db.py` autocommit + `get_tx()`; `delete_document` prüft jetzt die Besitzer-ID (vorher konnte jeder Nutzer fremde Zeilen/Tokens per ID löschen). 112 Tests grün.
 
-**NÄCHSTER SCHRITT für Sonnet:** Phase 2 (Texte: Abfragen bündeln und cachen, `vocab_model`, `meta_get_many`, `doc_stats_many`).
+**Phase 2 erledigt (2026-12-07):** `vocab_model` (Pool-Cache, Modell-Cache 60 s pro Nutzer mit `save_model`/`forget_model_cache`, `estimate_vocab_size` per lru_cache), `db.meta_get_many`, `dict_size` 10 min gecacht (`dict_size_invalidate` in `dict_store`), `db.lemma_stats_for_docs`/`kind_counts_for_docs`, `coverage._compute_stats`/`doc_stats_many`, Bibliothek + Unlocks nutzen die Bündelung. `tests/conftest.truncate()` leert die Caches. 128 Tests grün. Gemessen lokal: `/einstellungen` 9 → 2 Abfragen, Bibliothek unabhängig von der Dokumentzahl (3 bei Dokumenten).
+
+**NÄCHSTER SCHRITT für Sonnet:** Phase 3 (Songs: API und Worker bündeln, Polling entschärfen, Migration 0007).
 
 Kernbefunde der Analyse (Details im Plan):
 - Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`
@@ -104,6 +106,8 @@ Weiterhin offen aus 2026-12-06: Altdaten-Import, Screenshots, `v2` → `master`.
 - Deck-Bug Punkt 8b (siehe oben) – ungeklärt, braucht Live-Repro.
 
 # Letzte Änderung
+2026-12-07 (5) – Phase 2 der Runde 2: core/db.py, core/vocab_model.py, core/coverage.py, core/dictionary.py, web/main.py, web/extras.py, tests/conftest.py, tests/test_texte/test_abfragen_buendeln.py – Abfragen bündeln, Caches.
+
 2026-12-07 (4) – Phase 1 der Runde 2: core/pg.py (Verbindungs-Registry), core/db.py (autocommit, get_tx, delete_document mit Besitzerprüfung), tests/test_pg_verbindungen.py, tests/test_texte/test_db_schicht.py.
 
 2026-12-07 (3) – Phase 0 der Runde 2: tests/conftest.py (Schutzsperre, kein .env), songs/config.py (WR_NO_DOTENV),
