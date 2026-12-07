@@ -137,13 +137,16 @@ def _get_pool():
 
 @contextmanager
 def get_conn():
+    """Verbindung aus dem Pool, im AUTOCOMMIT-Modus: eine Abfrage = ein Roundtrip (früher BEGIN + Abfrage +
+    COMMIT = 3). Mehrere zusammengehörige Schreibzugriffe gehören in `get_tx()`."""
     if _is_pg():
         pool = _get_pool()
         conn = pool.getconn()
         broken = False
         try:
+            if not conn.autocommit:
+                conn.autocommit = True
             yield _Conn(conn, pg=True)
-            conn.commit()
         except Exception:
             broken = True
             try:
@@ -155,6 +158,16 @@ def get_conn():
             # Defekte Verbindung schließen statt in den Pool zurückgeben,
             # damit der nächste Aufruf eine frische bekommt.
             pool.putconn(conn, close=broken)
+
+
+@contextmanager
+def get_tx():
+    """Wie get_conn(), aber alles in EINER Transaktion (BEGIN/COMMIT). Bei einer Ausnahme wird die Verbindung
+    geschlossen, der Server rollt zurück."""
+    with get_conn() as c:
+        c._r.cursor().execute("BEGIN")          # nicht über c.execute: zählt sonst als eigene Abfrage
+        yield c
+        c._r.cursor().execute("COMMIT")
 
 
 # ─── Schema ───────────────────────────────────────────────────────────────────
@@ -218,7 +231,10 @@ def create_document(title: str, doc_type: str, artist: str | None = None) -> int
 
 
 def delete_document(doc_id: int) -> None:
-    with get_conn() as c:
+    """Löscht ein eigenes Dokument samt Zeilen und Tokens; fremde Dokumente bleiben unberührt."""
+    with get_tx() as c:
+        if c.execute("SELECT 1 FROM documents WHERE id=? AND user_id=?", (doc_id, _uid())).fetchone() is None:
+            return
         c.execute("DELETE FROM tokens WHERE doc_id=?", (doc_id,))
         c.execute("DELETE FROM lines WHERE doc_id=?", (doc_id,))
         c.execute(
@@ -243,7 +259,7 @@ def get_document(doc_id: int):
 
 # ─── lines ────────────────────────────────────────────────────────────────────
 def insert_lines(doc_id: int, lines: list[tuple[int, str, float | None]]) -> None:
-    with get_conn() as c:
+    with get_tx() as c:
         c.executemany(
             "INSERT INTO lines(doc_id, line_no, text, t_start) VALUES(?,?,?,?)",
             [(doc_id, n, t, ts) for (n, t, ts) in lines],
@@ -278,7 +294,7 @@ def upsert_lemmas(entries: list[tuple[str, float, int]]) -> dict[str, int]:
 
 def insert_tokens(rows: list[tuple]) -> None:
     """rows: (doc_id, line_no, pos, surface, c0, c1, lemma_id, kind)"""
-    with get_conn() as c:
+    with get_tx() as c:
         c.executemany(
             "INSERT INTO tokens(doc_id, line_no, pos, surface, c0, c1, lemma_id, kind) "
             "VALUES(?,?,?,?,?,?,?,?)",
@@ -436,7 +452,7 @@ def set_status(lemma_id: int, status: str | None) -> None:
 def set_status_bulk(lemma_ids: list[int], status: str) -> None:
     ts = now_iso()
     uid = _uid()
-    with get_conn() as c:
+    with get_tx() as c:
         c.executemany(
             "INSERT INTO knowledge(user_id, lemma_id, status, updated_at) "
             "VALUES(?,?,?,?) "
@@ -542,26 +558,17 @@ def dict_lookup(lemmas: list[str]) -> dict[str, str]:
 
 def dict_store(entries: dict[str, str], source: str) -> int:
     """Speichert Uebersetzungen; ueberschreibt vorhandene nicht (ausser manuell)."""
-    n = 0
-    with get_conn() as c:
-        for lemma, de in entries.items():
-            if not lemma or not de:
-                continue
-            if source == "manuell":
-                c.execute(
-                    "INSERT INTO dictionary(lemma, de, source) VALUES(?,?,?) "
-                    "ON CONFLICT(lemma) DO UPDATE SET de=excluded.de, "
-                    "source=excluded.source",
-                    (lemma, de, source),
-                )
-            else:
-                c.execute(
-                    "INSERT INTO dictionary(lemma, de, source) VALUES(?,?,?) "
-                    "ON CONFLICT(lemma) DO NOTHING",
-                    (lemma, de, source),
-                )
-            n += 1
-    return n
+    rows = [(lemma, de, source) for lemma, de in entries.items() if lemma and de]
+    if not rows:
+        return 0
+    if source == "manuell":
+        sql = ("INSERT INTO dictionary(lemma, de, source) VALUES(?,?,?) "
+               "ON CONFLICT(lemma) DO UPDATE SET de=excluded.de, source=excluded.source")
+    else:
+        sql = "INSERT INTO dictionary(lemma, de, source) VALUES(?,?,?) ON CONFLICT(lemma) DO NOTHING"
+    with get_tx() as c:
+        c.executemany(sql, rows)
+    return len(rows)
 
 
 def dict_size() -> int:
@@ -595,7 +602,7 @@ def delete_all_user_data() -> None:
     """Alle Daten des aktuellen Nutzers löschen – nie die anderer Nutzer.
     Gemeinsam genutzt (bleibt): lemmas, dictionary."""
     uid = _uid()
-    with get_conn() as c:
+    with get_tx() as c:
         c.execute("DELETE FROM tokens WHERE doc_id IN (SELECT id FROM documents WHERE user_id=?)", (uid,))
         c.execute("DELETE FROM lines WHERE doc_id IN (SELECT id FROM documents WHERE user_id=?)", (uid,))
         for t in ("documents", "knowledge", "test_answers", "meta"):

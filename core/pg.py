@@ -96,6 +96,14 @@ def translate_sql(sql: str, has_params: bool) -> str:
     return sql
 
 
+_READ_SQL = re.compile(r"^\s*(SELECT|WITH)\b", re.I)
+_CONNECT_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
+
+
+def _connect_raw():
+    return psycopg2.connect(dsn(), keepalives=1, keepalives_idle=30, connect_timeout=10)
+
+
 class Conn:
     """Dünne Hülle um eine psycopg2-Verbindung mit sqlite3-ähnlicher Bedienung.
 
@@ -104,13 +112,29 @@ class Conn:
 
     def __init__(self, raw, search_path: str, role: str | None):
         self.raw = raw
-        self.raw.autocommit = True
+        self._search_path = search_path
+        self._role = role
         self._depth = 0
+        self._setup()
+
+    def _setup(self) -> None:
+        self.raw.autocommit = True
         self._ctx: tuple | None = None
-        cur = raw.cursor()
-        cur.execute(f"SET search_path TO {search_path}")
-        if role:
-            cur.execute(f"SET ROLE {role}")
+        # beides in EINEM Roundtrip (Supabase liegt weit weg)
+        stmt = f"SET search_path TO {self._search_path}"
+        if self._role:
+            stmt += f"; SET ROLE {self._role}"
+        self.raw.cursor().execute(stmt)
+
+    def _reconnect(self) -> None:
+        """Verbindung neu aufbauen (Supabase trennt gelegentlich Leerlauf-Verbindungen)."""
+        try:
+            self.raw.close()
+        except Exception:
+            pass
+        self.raw = _connect_raw()
+        self._depth = 0
+        self._setup()
 
     # Kontext (Nutzer/Worker) an die Sitzung melden, nur wenn er sich ändert
     def _sync(self) -> None:
@@ -121,12 +145,21 @@ class Conn:
             self._ctx = want
 
     def execute(self, sql: str, params=()):
-        self._sync()
         profiling.count_query()
-        cur = self.raw.cursor(cursor_factory=psycopg2.extras.DictCursor)
         params = tuple(params) if params else ()
-        cur.execute(translate_sql(sql, bool(params)), params or None)
-        return cur
+        query = translate_sql(sql, bool(params))
+        for attempt in (0, 1):
+            try:
+                self._sync()
+                cur = self.raw.cursor(cursor_factory=psycopg2.extras.DictCursor)
+                cur.execute(query, params or None)
+                return cur
+            except _CONNECT_ERRORS:
+                # Nur Lese-Abfragen außerhalb einer Transaktion dürfen gefahrlos wiederholt werden.
+                if attempt == 0 and self._depth == 0 and _READ_SQL.match(sql):
+                    self._reconnect()
+                    continue
+                raise
 
     def executemany(self, sql: str, seq):
         self._sync()
@@ -166,38 +199,84 @@ class Conn:
         return False
 
 
-# ─── Eine Verbindung pro Thread und Bereich ──────────────────────────────────
-_local = threading.local()
+# ─── Verbindungen: eine pro Thread und Bereich – aber sie überleben das Thread-Ende ──
+# Der Threadpool von FastAPI/AnyIO beendet Worker-Threads nach 10 s Leerlauf. Früher ging damit die
+# Verbindung verloren (neuer TLS-Handshake nach Irland, ~400 ms). Jetzt landen die Verbindungen toter Threads
+# in einer Freiliste und werden vom nächsten Thread wiederverwendet.
+_lock = threading.Lock()
+_by_thread: dict[tuple[int, str], tuple[threading.Thread, Conn]] = {}
+_free: dict[str, list[Conn]] = {}
+MAX_FREE_PER_AREA = 6
+
+
+def _close(c: Conn) -> None:
+    try:
+        c.raw.close()
+    except Exception:
+        pass
+
+
+def _reclaim_dead_threads() -> None:
+    """Verbindungen beendeter Threads einsammeln (unter _lock aufrufen)."""
+    for key, (thread, c) in list(_by_thread.items()):
+        if thread.is_alive():
+            continue
+        del _by_thread[key]
+        free = _free.setdefault(key[1], [])
+        if c.raw.closed or c._depth != 0 or len(free) >= MAX_FREE_PER_AREA:
+            _close(c)          # mitten in einer Transaktion gestorben oder Freiliste voll
+        else:
+            free.append(c)
 
 
 def connection(area: str = "public") -> Conn:
     """area='songs' -> Schema songs (RLS über Rolle wortradar_app); 'public' -> Texte/Lexikon."""
-    conns = getattr(_local, "conns", None)
-    if conns is None:
-        conns = _local.conns = {}
-    c = conns.get(area)
-    if c is not None and c.raw.closed:
+    me = threading.current_thread()
+    key = (threading.get_ident(), area)
+    with _lock:
+        entry = _by_thread.get(key)
+        if entry is not None and entry[0] is me and not entry[1].raw.closed:
+            return entry[1]
+        if entry is not None:
+            # Entweder ist die Verbindung zu (dann wegwerfen) oder derselbe Thread-Bezeichner wurde nach dem
+            # Ende des alten Threads neu vergeben (kommt sofort vor): dann übernehmen wir dessen Verbindung,
+            # sofern sie heil und nicht mitten in einer Transaktion ist.
+            del _by_thread[key]
+            old = entry[1]
+            if not old.raw.closed and old._depth == 0:
+                _by_thread[key] = (me, old)
+                return old
+            _close(old)
+        _reclaim_dead_threads()
+        free = _free.setdefault(area, [])
         c = None
-    if c is None:
-        t0 = time.perf_counter()
-        raw = psycopg2.connect(dsn(), keepalives=1, keepalives_idle=30, connect_timeout=10)
-        if area == "songs":
-            c = Conn(raw, "songs, public", APP_ROLE)
-        else:
-            c = Conn(raw, "public", APP_ROLE)
-        conns[area] = c
-        profiling.count_connect(area, (time.perf_counter() - t0) * 1000)
+        while free and c is None:
+            cand = free.pop()
+            if not cand.raw.closed:
+                c = cand
+        if c is not None:
+            _by_thread[key] = (me, c)
+            return c
+    # Neue Verbindung außerhalb des Locks aufbauen (dauert, blockiert sonst alle Threads)
+    t0 = time.perf_counter()
+    raw = _connect_raw()
+    c = Conn(raw, "songs, public" if area == "songs" else "public", APP_ROLE)
+    profiling.count_connect(area, (time.perf_counter() - t0) * 1000)
+    with _lock:
+        _by_thread[key] = (me, c)
     return c
 
 
 def reset_connections() -> None:
-    """Alle Verbindungen dieses Threads schließen (Tests, Wechsel der DATABASE_URL)."""
-    for c in getattr(_local, "conns", {}).values():
-        try:
-            c.raw.close()
-        except Exception:
-            pass
-    _local.conns = {}
+    """ALLE Verbindungen schließen (Tests, Wechsel der DATABASE_URL)."""
+    with _lock:
+        for _, c in _by_thread.values():
+            _close(c)
+        for free in _free.values():
+            for c in free:
+                _close(c)
+        _by_thread.clear()
+        _free.clear()
 
 
 @contextmanager

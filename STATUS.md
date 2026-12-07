@@ -63,7 +63,9 @@ Modus lokal/online (`tools/make_app.sh`, Icon ist neu gebaut = lokal), `tools/sy
 Nicht von Sonnet auszuführen (liest die Supabase-Adresse aus der `.env`). Noch nie gegen Supabase gelaufen;
 Hinweis: lokal ist der Eigentümer Superuser (RLS egal), bei Supabase greift zusätzlich `set_identity()`.
 
-**NÄCHSTER SCHRITT für Sonnet:** Phase 1 (Verbindungen: `core/pg.py` Registry, `core/db.py` autocommit + `get_tx`).
+**Phase 1 erledigt (2026-12-07):** `core/pg.py` Registry statt `threading.local` (Verbindungen überleben Thread-Ende, Wiederholung von Lese-Abfragen nach Abbruch, ein Roundtrip für search_path+Rolle), `core/db.py` autocommit + `get_tx()`; `delete_document` prüft jetzt die Besitzer-ID (vorher konnte jeder Nutzer fremde Zeilen/Tokens per ID löschen). 112 Tests grün.
+
+**NÄCHSTER SCHRITT für Sonnet:** Phase 2 (Texte: Abfragen bündeln und cachen, `vocab_model`, `meta_get_many`, `doc_stats_many`).
 
 Kernbefunde der Analyse (Details im Plan):
 - Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`
@@ -102,6 +104,8 @@ Weiterhin offen aus 2026-12-06: Altdaten-Import, Screenshots, `v2` → `master`.
 - Deck-Bug Punkt 8b (siehe oben) – ungeklärt, braucht Live-Repro.
 
 # Letzte Änderung
+2026-12-07 (4) – Phase 1 der Runde 2: core/pg.py (Verbindungs-Registry), core/db.py (autocommit, get_tx, delete_document mit Besitzerprüfung), tests/test_pg_verbindungen.py, tests/test_texte/test_db_schicht.py.
+
 2026-12-07 (3) – Phase 0 der Runde 2: tests/conftest.py (Schutzsperre, kein .env), songs/config.py (WR_NO_DOTENV),
 core/profiling.py (+ Zähler in core/pg.py, core/db.py, Middleware in web/main.py), core/pg.migrate(dsn_override),
 tools/make_app.sh (Modus lokal/online), tools/sync_db.py, tests/test_profiling.py, tests/test_sync_db.py,
