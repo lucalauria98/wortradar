@@ -31,8 +31,8 @@ def client(tmpdb):
 
 # ── model_for ───────────────────────────────────────────────────────────────
 def test_standard_ohne_einstellung():
-    assert translate.model_for("words") == translate.MODEL_FOR["words"]
-    assert translate.model_for("lines") == translate.MODEL_FOR["lines"]
+    assert translate.model_for("words") == translate.default_model("words")
+    assert translate.model_for("lines") == translate.default_model("lines")
     assert translate.model_for("phrases") == translate.model_for("words")
 
 
@@ -40,14 +40,14 @@ def test_ueberschreiben_und_zuruecksetzen():
     translate.set_model("words", "openai/gpt-oss-20b")
     assert translate.model_for("words") == "openai/gpt-oss-20b"
     assert translate.model_for("phrases") == "openai/gpt-oss-20b"            # Redewendungen folgen den Wörtern
-    assert translate.model_for("lines") == translate.MODEL_FOR["lines"]
+    assert translate.model_for("lines") == translate.default_model("lines")
     assert "openai/gpt-oss-20b" in translate.active_models()
     translate.set_model("words", None)
-    assert translate.model_for("words") == translate.MODEL_FOR["words"]
+    assert translate.model_for("words") == translate.default_model("words")
 
 
 def test_einstellung_gilt_sofort_trotz_cache_und_ist_in_der_db():
-    assert translate.model_for("lines") == translate.MODEL_FOR["lines"]      # füllt den Cache
+    assert translate.model_for("lines") == translate.default_model("lines")      # füllt den Cache
     translate.set_model("lines", "x/y")
     assert translate.model_for("lines") == "x/y"
     from songs import db
@@ -56,17 +56,22 @@ def test_einstellung_gilt_sofort_trotz_cache_und_ist_in_der_db():
 
 
 def test_ungueltige_namen_werden_abgelehnt():
-    for bad in ("", "a b", "x;DROP", "ä", "a" * 101):
+    for bad in ("a b", "x;DROP", "ä", "a" * 101):
         with pytest.raises(ValueError):
             translate.set_model("words", bad)
     with pytest.raises(ValueError):
         translate.set_model("unbekannt", "x/y")
 
 
-def test_ollama_ignoriert_die_einstellung(monkeypatch):
-    translate.set_model("words", "x/y")
+def test_modellwahl_gilt_je_anbieter(monkeypatch):
+    translate.set_model("words", "openai/gpt-oss-20b")                       # Groq-Wahl
     monkeypatch.setattr(translate, "PROVIDER", "ollama")
-    assert translate.model_for("words") == translate.MODEL
+    translate.set_config("provider", "ollama")
+    assert translate.model_for("words") == translate._OLLAMA_MODEL            # Groq-Modellname gilt nicht für Ollama
+    translate.set_model("words", "llama3.2:3b")
+    assert translate.model_for("words") == "llama3.2:3b"
+    translate.set_config("provider", "groq")
+    assert translate.model_for("words") == "openai/gpt-oss-20b"               # Groq-Wahl blieb erhalten
 
 
 def test_chat_nutzt_gewaehltes_modell(monkeypatch):
@@ -101,7 +106,7 @@ def test_groq_models_filtert_und_cached(monkeypatch):
     data = {"data": [{"id": "openai/gpt-oss-120b"}, {"id": "whisper-large-v3"}, {"id": "meta/llama-guard-4"},
                      {"id": "groq/compound"}, {"id": "playai-tts"}, {"id": "qwen/qwen3.8-27b"}]}
     monkeypatch.setattr(translate.httpx, "get", lambda *a, **k: calls.append(1) or _Resp(data))
-    monkeypatch.setattr(translate, "_groq_models_cache", None)
+    translate._models_cache.clear()
     assert translate.groq_models() == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
     translate.groq_models()
     assert len(calls) == 1
@@ -112,7 +117,7 @@ def test_groq_models_bei_fehler_leer(monkeypatch):
         raise translate.httpx.ConnectError("offline")
 
     monkeypatch.setattr(translate.httpx, "get", boom)
-    monkeypatch.setattr(translate, "_groq_models_cache", None)
+    translate._models_cache.clear()
     assert translate.groq_models() == []
 
 
@@ -149,31 +154,34 @@ def test_429_meldet_wartezeit(monkeypatch):
 
 
 # ── Seite ───────────────────────────────────────────────────────────────────
-def test_admin_seite_lokal_erreichbar(client, monkeypatch):
-    monkeypatch.setattr(translate, "groq_models", lambda: ["openai/gpt-oss-120b"])
+def test_admin_seite_lokal_erreichbar(client):
     html = client.get("/admin").text
-    assert "Übersetzungsmodell für Songs" in html and translate.MODEL_FOR["words"] in html
-    assert '<option value="openai/gpt-oss-120b">' in html
+    assert "Anbieter für die Song-Übersetzung" in html and translate.default_model("words") in html
+    assert "Datenbank:" in html and "lokal" in html
+
+
+def test_modellliste_als_json(client, monkeypatch):
+    monkeypatch.setattr(translate, "provider_models", lambda prov=None: ["openai/gpt-oss-120b"])
+    d = client.get("/admin/modelle/liste?provider=groq").json()
+    assert d["ok"] and d["models"] == [{"name": "openai/gpt-oss-120b", "size_gb": None}]
 
 
 def test_modelle_speichern_ueber_die_seite(client, monkeypatch):
-    monkeypatch.setattr(translate, "groq_models", lambda: [])
     r = client.post("/admin/modelle", data={"words": "a/b", "lines": "c/d"}, follow_redirects=False)
     assert r.status_code == 303
     assert (translate.model_for("words"), translate.model_for("lines")) == ("a/b", "c/d")
     assert "eigene Wahl aktiv" in client.get("/admin").text
     client.post("/admin/modelle", data={"reset": "1"})
-    assert translate.model_for("words") == translate.MODEL_FOR["words"]
+    assert translate.model_for("words") == translate.default_model("words")
 
 
 def test_ungueltiger_name_ueber_die_seite_aendert_nichts(client):
     html = client.post("/admin/modelle", data={"words": "böse name!"}).text      # folgt der Weiterleitung
-    assert translate.model_for("words") == translate.MODEL_FOR["words"]
+    assert translate.model_for("words") == translate.default_model("words")
     assert "Ungültiger Modellname" in html
 
 
 def test_test_knopf_zeigt_ergebnis(client, monkeypatch):
-    monkeypatch.setattr(translate, "groq_models", lambda: [])
     monkeypatch.setattr(translate, "benchmark", lambda m: {"ok": True, "ms": 812, "tokens": 150,
                                                           "output": ["Morgen"], "error": None, "model": m})
     html = client.post("/admin/modelle/test", data={"model": "a/b"}).text

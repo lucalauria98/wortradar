@@ -7,7 +7,7 @@ import gzip
 from fastapi import APIRouter, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse
 
-from core import db, dictionary, srs
+from core import db, dictionary, ollama, srs
 from core import vocab_model as vm
 from core.coverage import GREEN_P, doc_stats_many, global_roi_words, quiz_candidates, unlock_words
 from core.nlp import engine_name
@@ -288,6 +288,20 @@ def settings_ai(request: Request, provider: str = Form(""), url: str = Form(""),
         db.meta_set("ai_key", "")
     _flash(request, "KI-Einstellung gespeichert." if provider else "Eigene Einstellung entfernt – Server-Vorgabe gilt.")
     return _go("/einstellungen")
+
+
+@router.get("/einstellungen/ollama-modelle")
+def settings_ollama_models(request: Request, url: str = ""):
+    """Installierte Ollama-Modelle als JSON (die Einstellungsseite lädt sie nachträglich, damit sie nie wartet)."""
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
+
+    if login_required(request) is None:
+        return JSONResponse({"ok": False, "error": "login", "models": []}, status_code=401)
+    if not dictionary.custom_ai_allowed():
+        return JSONResponse({"ok": False, "error": "Online gesperrt (Schutz des Servers)", "models": []})
+    if url and not ollama.valid_url(url):
+        return JSONResponse({"ok": False, "error": "Ungültige Adresse", "models": []})
+    return JSONResponse(ollama.list_models(url or None))
 
 
 @router.post("/einstellungen/ki/test")

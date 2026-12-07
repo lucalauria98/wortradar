@@ -30,7 +30,44 @@
         <option value="">Server-Vorgabe</option>
         {% for k, p in providers.items() %}<option value="{{ k }}" {{ 'selected' if own.ai_provider == k }}>{{ p.label }}</option>{% endfor %}
       </select></label>
-    <label>Modell <input name="model" id="ai-model" value="{{ own.ai_model }}" placeholder="z. B. openai/gpt-oss-120b · qwen3:8b · mistral-small-latest"></label>
+    <label>Modell <input name="model" id="ai-model" list="ai-models" value="{{ own.ai_model }}" placeholder="z. B. openai/gpt-oss-120b · qwen3:8b · mistral-small-latest"></label>
+    <datalist id="ai-models"></datalist>
+    <div class="row-btns" id="ollama-installed" hidden>
+      <span class="muted small-text" id="ollama-state"></span>
+    </div>
+    <script>
+      (function () {
+        const box = document.getElementById("ollama-installed");
+        const state = document.getElementById("ollama-state");
+        const list = document.getElementById("ai-models");
+        const urlInput = document.querySelector("input[name=url]");
+        async function load() {
+          try {
+            const r = await fetch("/einstellungen/ollama-modelle?url=" + encodeURIComponent(urlInput.value));
+            const d = await r.json();
+            box.hidden = false;
+            box.querySelectorAll("button").forEach((b) => b.remove());
+            list.innerHTML = "";
+            state.textContent = d.ok ? "Ollama – installiert:" : (d.error || "Ollama nicht erreichbar");
+            if (!d.ok && !d.models.length) { if (d.error && d.error.startsWith("Online")) box.hidden = true; return; }
+            for (const m of d.models) {
+              const o = document.createElement("option"); o.value = m.name; list.appendChild(o);
+              const b = document.createElement("button");
+              b.type = "button"; b.className = "btn small";
+              b.textContent = m.name + (m.size_gb ? " · " + m.size_gb + " GB" : "");
+              b.onclick = () => {
+                document.getElementById("ai-model").value = m.name;
+                const prov = document.querySelector("select[name=provider]");
+                if (prov) prov.value = "ollama";
+              };
+              box.appendChild(b);
+            }
+          } catch (e) { /* Seite funktioniert auch ohne die Liste */ }
+        }
+        urlInput.addEventListener("change", load);
+        load();
+      })();
+    </script>
     <div class="row-btns">
       <span class="muted small-text">Groq-Presets zum Ausprobieren:</span>
       <button type="button" class="btn small" data-model="openai/gpt-oss-120b">gpt-oss-120b (genau)</button>

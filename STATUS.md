@@ -82,6 +82,8 @@ Folgepunkt (nicht im Plan): die Lernkarte `/songs/api/study/…/next` braucht 17
 
 **Phase 9 erledigt (2026-12-07):** AGENTS.md (Grün-Regel, Verbindungs-Registry, Abfragezahl als Maßstab, Caches, Admin), `docs/ENTWICKLUNG.md` (Admin, Profiling), STATUS.md.
 
+**Nachtrag (2026-12-07): Anbieter frei wählbar.** `core/ollama.py` (installierte Ollama-Modelle, Adresse säubern), `songs/translate.py`: `provider()` (Admin-Wahl vor Umgebung), `set_config/get_config`, `endpoint()`, `default_model`, Modellwahl je Anbieter, `provider_models`, `_groq` auch für eigene OpenAI-kompatible Server (Tageslimit nur bei Groq), `_ollama` mit Modell/Adresse; `/admin`: Anbieter, URLs, Schlüssel (nie angezeigt), Modellliste per JS, Datenbank-Anzeige (lokal/extern); Einstellungen: Ollama-Modelle zum Antippen; spaCy wird beim Start vorgewärmt. 257 Tests grün. Server-Zeiten lokal gemessen: 3–40 ms je Seite (wr_dev, Beispieldaten) – an der App liegt es nicht; Luca nutzt die lokale DB `wortradar` noch nicht (leer, `holen` steht aus).
+
 **Runde 2 ist im Code fertig.** Nächster Schritt liegt bei Luca:
 1. (falls noch nicht geschehen) Phase 0.6: alte App auf Port 8000 beenden, `.venv/bin/python -m tools.sync_db holen --trocken`, dann `holen`, Icon doppelklicken (lokal, mit deinen Daten). Auf Port 8000 und 5256 laufen noch alte Instanzen gegen Supabase.
 2. Lokal durchklicken: Bibliothek (Texte + Songs), Wort mehrfach anklicken, Quiz/Deck/Unlocks, Titel bearbeiten, Wortschatztest mit Tab-Leiste und Pause-Banner, `/admin` (Modell testen).

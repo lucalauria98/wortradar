@@ -5,31 +5,64 @@
 <div class="topbar"><a href="/einstellungen" class="muted">← Profil</a></div>
 <h1>🛠️ Admin</h1>
 {% include "_flash.html" %}
+<p class="muted small-text">Datenbank: <strong>{{ db.name or '–' }}</strong> auf {{ db.host }} ·
+  {% if db.local %}🟢 lokal{% else %}🌐 extern (online){% endif %}</p>
 
-<h2>🎵 Übersetzungsmodell für Songs</h2>
+<h2>🔌 Anbieter für die Song-Übersetzung</h2>
 <div class="card">
-  {% if not groq %}<p class="muted">Die Modellwahl gilt nur mit Groq. Aktuell läuft ein lokales Modell.</p>{% endif %}
+  <form method="post" action="/admin/anbieter" class="stack" id="provider-form">
+    <label>Anbieter
+      <select name="provider" id="prov">
+        {% for k, label in providers.items() %}<option value="{{ k }}" {{ 'selected' if k == provider }}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <div data-for="groq">
+      <label>Groq-API-Schlüssel {% if has_groq_key %}<span class="muted">(gespeichert – leer lassen zum Behalten)</span>{% endif %}
+        <input name="groq_key" type="password" autocomplete="off" placeholder="gsk_…"></label>
+      {% if has_groq_key %}<label class="muted small-text"><input type="checkbox" name="clear_groq_key" value="1"> gespeicherten Schlüssel löschen (dann gilt GROQ_API_KEY aus .env)</label>{% endif %}
+    </div>
+    <div data-for="ollama">
+      <label>Ollama-Adresse <input name="ollama_url" id="ollama-url" value="{{ ollama_url }}" placeholder="http://localhost:11434"></label>
+    </div>
+    <div data-for="eigen">
+      <label>Adresse (Chat-Endpunkt) <input name="eigen_url" value="{{ eigen_url }}" placeholder="https://…/v1/chat/completions"></label>
+      <label>API-Schlüssel {% if has_eigen_key %}<span class="muted">(gespeichert – leer lassen zum Behalten)</span>{% endif %}
+        <input name="eigen_key" type="password" autocomplete="off"></label>
+      {% if has_eigen_key %}<label class="muted small-text"><input type="checkbox" name="clear_eigen_key" value="1"> gespeicherten Schlüssel löschen</label>{% endif %}
+      <p class="muted small-text">Für Mistral, OpenRouter, LM Studio, vLLM, OpenAI … Alles, was <code>/chat/completions</code> mit JSON-Schema versteht.</p>
+    </div>
+    {% if not custom_allowed %}<p class="muted small-text">⚠️ Online sind Ollama und eigene Adressen gesperrt (Schutz des Servers).</p>{% endif %}
+    <button class="btn primary">Anbieter speichern</button>
+  </form>
+  <p class="muted small-text">Schlüssel werden nie wieder angezeigt. Die Wahl gilt für alle Nutzer dieser App.</p>
+</div>
+
+<h2>🎵 Modelle ({{ providers[provider] }})</h2>
+<div class="card">
   <form method="post" action="/admin/modelle" class="stack">
     <label>Wörter (genaue Bedeutung je Wort)
-      <input name="words" list="groq-models" value="{{ models.words.current }}" {{ '' if groq else 'disabled' }}></label>
-    <p class="muted small-text">Standard: {{ models.words.default }}{% if models.words.custom %} · <strong>eigene Wahl aktiv</strong>{% endif %}</p>
+      <input name="words" id="m-words" list="model-list" value="{{ models.words.current }}"></label>
+    <p class="muted small-text">Standard: {{ models.words.default or '–' }}{% if models.words.custom %} · <strong>eigene Wahl aktiv</strong>{% endif %}</p>
     <label>Zeilen und Redewendungen
-      <input name="lines" list="groq-models" value="{{ models.lines.current }}" {{ '' if groq else 'disabled' }}></label>
-    <p class="muted small-text">Standard: {{ models.lines.default }}{% if models.lines.custom %} · <strong>eigene Wahl aktiv</strong>{% endif %}</p>
-    <datalist id="groq-models">{% for m in available %}<option value="{{ m }}">{% endfor %}</datalist>
-    <button class="btn primary" {{ '' if groq else 'disabled' }}>Speichern</button>
+      <input name="lines" id="m-lines" list="model-list" value="{{ models.lines.current }}"></label>
+    <p class="muted small-text">Standard: {{ models.lines.default or '–' }}{% if models.lines.custom %} · <strong>eigene Wahl aktiv</strong>{% endif %}</p>
+    <datalist id="model-list"></datalist>
+    <button class="btn primary">Speichern</button>
   </form>
   <form method="post" action="/admin/modelle"><input type="hidden" name="reset" value="1">
-    <button class="btn" {{ '' if groq else 'disabled' }}>Auf Standard zurücksetzen</button></form>
-  {% if groq and not available %}<p class="muted small-text">Die Modellliste von Groq ließ sich nicht laden – Namen kannst du trotzdem eintippen.</p>{% endif %}
+    <button class="btn">Auf Standard zurücksetzen</button></form>
+
+  <h3 id="installed-title">Verfügbare Modelle</h3>
+  <p class="muted small-text" id="installed-state">lädt …</p>
+  <div id="installed" class="row-btns"></div>
+  <p class="muted small-text">Tippe ein Modell an, um es ins zuletzt ausgewählte Feld zu übernehmen. Ollama-Modelle installierst du im Terminal mit <code>ollama pull &lt;name&gt;</code>.</p>
 </div>
 
 <h2>🧪 Modell ausprobieren</h2>
 <div class="card">
-  <p class="muted">Übersetzt drei eigene italienische Beispielzeilen (Verbrauch: wenige hundert Tokens) und misst Dauer und Tokens.</p>
+  <p class="muted">Übersetzt drei eigene italienische Beispielzeilen und misst Dauer und Tokens.</p>
   <form method="post" action="/admin/modelle/test" class="stack">
-    <label>Modell <input name="model" list="groq-models" value="{{ result.model if result else models.words.current }}" required></label>
-    <button class="btn" {{ '' if groq else 'disabled' }}>Testen</button>
+    <label>Modell <input name="model" id="m-test" list="model-list" value="{{ result.model if result else models.words.current }}" required></label>
+    <button class="btn">Testen</button>
   </form>
   {% if result %}
   <div class="alert {{ 'ok' if result.ok else 'warn' }}">
@@ -40,9 +73,45 @@
   {% endif %}
 </div>
 
+{% if show_usage %}
 <h2>📈 Verbrauch heute</h2>
 <div class="card">
   {% for u in usage %}<p>{{ u.model }}: {{ "{:,}".format(u.tokens).replace(",", ".") }} / {{ "{:,}".format(daily_tokens).replace(",", ".") }} Tokens · {{ u.requests }} Anfragen</p>
   {% else %}<p class="muted">Keine Daten.</p>{% endfor %}
 </div>
+{% endif %}
+
+<script>
+(function () {
+  const prov = document.getElementById("prov");
+  const state = document.getElementById("installed-state");
+  const box = document.getElementById("installed");
+  const list = document.getElementById("model-list");
+  let last = document.getElementById("m-words");
+  for (const id of ["m-words", "m-lines", "m-test"]) document.getElementById(id).addEventListener("focus", (e) => { last = e.target; });
+  function showFields() {
+    document.querySelectorAll("[data-for]").forEach((d) => { d.hidden = d.dataset.for !== prov.value; });
+  }
+  async function load() {
+    state.textContent = "lädt …"; box.innerHTML = ""; list.innerHTML = "";
+    const url = prov.value === "ollama" ? "&url=" + encodeURIComponent(document.getElementById("ollama-url").value) : "";
+    try {
+      const r = await fetch("/admin/modelle/liste?provider=" + prov.value + url);
+      const d = await r.json();
+      state.textContent = d.ok ? d.models.length + " Modelle" : (d.error || "Keine Modelle gefunden");
+      for (const m of d.models || []) {
+        const o = document.createElement("option"); o.value = m.name; list.appendChild(o);
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn small";
+        b.textContent = m.name + (m.size_gb ? " · " + m.size_gb + " GB" : "");
+        b.onclick = () => { last.value = m.name; last.focus(); };
+        box.appendChild(b);
+      }
+    } catch (e) { state.textContent = "Liste nicht ladbar"; }
+  }
+  prov.addEventListener("change", () => { showFields(); load(); });
+  document.getElementById("ollama-url").addEventListener("change", load);
+  showFields(); load();
+})();
+</script>
 {% endblock %}

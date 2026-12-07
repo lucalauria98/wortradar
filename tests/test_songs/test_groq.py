@@ -1,6 +1,17 @@
 import httpx
+import pytest
 
 from songs import translate
+
+
+@pytest.fixture(autouse=True)
+def groq(monkeypatch):
+    """Diese Tests prüfen den Groq-Weg, egal was die Umgebung als Anbieter vorgibt."""
+    monkeypatch.setattr(translate, "PROVIDER", "groq")
+    monkeypatch.setattr(translate, "GROQ_API_KEY", "test-key")
+    translate.config_reset()
+    yield
+    translate.config_reset()
 
 
 def test_strict_schema_closes_objects_and_drops_counts():

@@ -71,6 +71,12 @@ abgeschaltet).
 
 ## Admin-Seite (`/admin`)
 
+**Anbieter** für die Song-Übersetzung: Groq (Schlüssel in der Seite oder `GROQ_API_KEY`), Ollama (Adresse frei wählbar,
+die installierten Modelle werden live aus `/api/tags` gelesen) oder ein eigener OpenAI-kompatibler Server (Adresse,
+Schlüssel, Modell). Schlüssel werden gespeichert, aber nie wieder angezeigt. Online sind Ollama und eigene Adressen
+gesperrt, außer `WORTRADAR_ALLOW_CUSTOM_AI=1`. Die Modellwahl gilt je Anbieter getrennt. Die Texte-Deck-Übersetzung
+(Einstellungen) zeigt ebenfalls die installierten Ollama-Modelle zum Antippen.
+
 Modelle für die **Song-Übersetzung** (Wörter / Zeilen) umschalten und mit drei Beispielzeilen testen (Dauer, Tokens).
 Die Wahl liegt in `songs.app_config` (gilt für alle, 60 s Cache, Standard = `translate.MODEL_FOR`). Zugang: lokal ohne
 Login jeder; mit Supabase-Login nur E-Mails aus `ADMIN_EMAILS` (kommagetrennt, Umgebungsvariable). Mit `WR_PROFILE=1`

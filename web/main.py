@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -46,9 +47,20 @@ templates = Jinja2Templates(directory=str(BASE / "templates"))
 # ("unhashable type"). Neu-Laden kostet bei unserer Größe nichts Messbares.
 templates.env.cache = None
 
+def _warmup() -> None:
+    """spaCy-Modell vorab laden (dauert ~0,7 s) – sonst wartet der erste Import bzw. die erste Einstellungsseite."""
+    try:
+        from core.nlp import get_engine  # noqa: PLC0415
+
+        get_engine()
+    except Exception:  # noqa: BLE001 – Vorwärmen ist nur eine Beschleunigung
+        pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()            # Migrationen aus supabase/migrations (idempotent)
+    threading.Thread(target=_warmup, daemon=True, name="warmup").start()   # erste Seite nicht mit dem Modell-Laden belasten
     if os.environ.get("WORTRADAR_WORKER", "1") != "0":
         songs_pipeline.start()  # Hintergrund: Song-Import, Lyrics, Übersetzung
     yield

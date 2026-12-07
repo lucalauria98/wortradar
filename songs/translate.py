@@ -25,6 +25,8 @@ import time
 
 import httpx
 
+from core import auth, ollama
+
 from . import config, db
 from .textproc import LANGS, fold
 
@@ -43,7 +45,12 @@ MODEL = (
 # (gpt-oss-20b was tried and translated Italian lines clearly worse; qwen3.8-27b matches gpt-oss-120b there)
 FAST_MODEL = os.environ.get("GROQ_FAST_MODEL", "qwen/qwen3.8-27b") if PROVIDER == "groq" else MODEL
 # Expressions stay on MODEL: Qwen returned none at all for them (tested on "Tornerò"/"Sarà perché ti amo").
-MODEL_FOR = {"words": MODEL, "lines": FAST_MODEL, "phrases": MODEL}  # Standard; /admin kann words/lines überschreiben
+MODEL_FOR = {"words": MODEL, "lines": FAST_MODEL, "phrases": MODEL}  # Standard laut Umgebung beim Start
+# Standardmodelle je Anbieter (unabhängig davon, womit die App gestartet wurde): /admin kann sie überschreiben
+_GROQ_WORDS = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+_GROQ_LINES = os.environ.get("GROQ_FAST_MODEL", "qwen/qwen3.8-27b")
+_OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL") or os.environ.get("SONGS2ANKI_MODEL", "qwen3:8b")
+PROVIDER_LABELS = {"groq": "Groq (gehostet)", "ollama": "Ollama (lokal)", "eigen": "Eigener Anbieter (OpenAI-kompatibel)"}
 # Free-tier lock: stop at 90 % of Groq's free daily limits (gpt-oss-120b: 200K tokens, 1K requests).
 # Nothing is ever charged without a payment method at Groq; this also keeps us clear of the limits.
 DAILY_TOKENS = int(os.environ.get("GROQ_DAILY_TOKENS", "180000"))
@@ -106,7 +113,7 @@ def usage_today(model: str = MODEL) -> tuple[int, int]:
     """(requests, tokens) used today with a cloud model."""
     row = db.connect().execute(
         "SELECT requests, tokens FROM llm_usage WHERE day = ? AND provider = ? AND model = ?",
-        (_today(), PROVIDER, model),
+        (_today(), provider(), model),
     ).fetchone()
     return (row["requests"], row["tokens"]) if row else (0, 0)
 
@@ -117,19 +124,31 @@ def _record_usage(tokens: int, model: str = MODEL) -> None:
         c.execute(
             "INSERT INTO llm_usage(day, provider, model, requests, tokens) VALUES (?, ?, ?, 1, ?) "
             "ON CONFLICT(day, provider, model) DO UPDATE SET requests = llm_usage.requests + 1, tokens = llm_usage.tokens + excluded.tokens",
-            (_today(), PROVIDER, model, tokens),
+            (_today(), provider(), model, tokens),
         )
 
 
-# --- Modellwahl (Admin-Seite): Überschreibungen liegen in songs.app_config, 60 s gecacht ---------------------
-_CONFIG_KEY = {"words": "model_words", "lines": "model_lines"}   # „phrases“ nutzt das Wort-Modell
+# --- Anbieter und Modelle (Admin-Seite): Überschreibungen liegen in songs.app_config, 60 s gecacht ---------------
+SECRET_KEYS = ("groq_key", "eigen_key")                    # werden nie angezeigt
+_URL_KEYS = ("ollama_url", "eigen_url")
+_MODEL_KEYS = {"groq": {"words": "model_words", "lines": "model_lines"},     # (Schlüssel der ersten Version)
+               "ollama": {"words": "ollama_model_words", "lines": "ollama_model_lines"},
+               "eigen": {"words": "eigen_model_words", "lines": "eigen_model_lines"}}
+CONFIG_KEYS = {"provider", *SECRET_KEYS, *_URL_KEYS,
+               *(k for kinds in _MODEL_KEYS.values() for k in kinds.values())}
 _CFG_TTL = 60.0
 _cfg_cache: tuple[float, dict[str, str]] | None = None
-_MODEL_NAME = re.compile(r"[A-Za-z0-9/._:-]{1,100}")
+_MODEL_NAME = re.compile(r"[A-Za-z0-9/._:@-]{1,100}")
 
 
 def valid_model_name(value: str) -> bool:
     return bool(_MODEL_NAME.fullmatch(value or ""))
+
+
+def custom_allowed() -> bool:
+    """Eigene Adressen (Ollama, eigener Anbieter) nur lokal ohne Login oder mit WORTRADAR_ALLOW_CUSTOM_AI=1 –
+    sonst könnte man den Server Anfragen an interne Adressen schicken lassen."""
+    return os.environ.get("WORTRADAR_ALLOW_CUSTOM_AI") == "1" or not auth.is_configured()
 
 
 def _config() -> dict[str, str]:
@@ -139,7 +158,7 @@ def _config() -> dict[str, str]:
         return hit[1]
     try:
         cfg = {r["key"]: r["value"] for r in db.connect().execute("SELECT key, value FROM app_config")}
-    except Exception:  # Tabelle fehlt (alte Datenbank) oder DB kurz weg: Standardmodelle verwenden
+    except Exception:  # Tabelle fehlt (alte Datenbank) oder DB kurz weg: Standard verwenden
         cfg = {}
     _cfg_cache = (time.monotonic(), cfg)
     return cfg
@@ -148,34 +167,32 @@ def _config() -> dict[str, str]:
 def config_reset() -> None:
     global _cfg_cache
     _cfg_cache = None
+    ollama.reset_cache()
     llm_available_reset()
 
 
-def model_for(kind: str) -> str:
-    """Das Modell für „words“, „lines“ oder „phrases“: Admin-Einstellung, sonst Standard. Ollama: immer MODEL."""
-    if PROVIDER != "groq":
-        return MODEL
-    kind = "words" if kind == "phrases" else kind
-    override = _config().get(_CONFIG_KEY.get(kind, ""))
-    return override or MODEL_FOR.get(kind, MODEL)
+def get_config(key: str) -> str:
+    return _config().get(key, "")
 
 
-def active_models() -> list[str]:
-    return sorted({model_for(k) for k in ("words", "lines", "phrases")})
-
-
-def set_model(kind: str, value: str | None) -> None:
-    """Modell für „words“ oder „lines“ festlegen; None = zurück zum Standard."""
-    if kind not in _CONFIG_KEY:
-        raise ValueError(f"unbekannte Art: {kind}")
-    key = _CONFIG_KEY[kind]
-    if value is None:
-        with db.tx() as c:
-            c.execute("DELETE FROM app_config WHERE key = ?", (key,))
-    else:
-        if not valid_model_name(value):
+def set_config(key: str, value: str | None) -> None:
+    """Einen Wert festlegen; None oder leer = zurück zum Standard (löschen). Prüft Schlüssel und Format."""
+    if key not in CONFIG_KEYS:
+        raise ValueError(f"unbekannte Einstellung: {key}")
+    value = (value or "").strip() or None
+    if value is not None:
+        if key == "provider" and value not in PROVIDER_LABELS:
+            raise ValueError("Unbekannter Anbieter")
+        if key in _URL_KEYS and not ollama.valid_url(value):
+            raise ValueError("Ungültige Adresse (muss mit http:// oder https:// beginnen)")
+        if key in SECRET_KEYS and (len(value) > 300 or re.search(r"\s", value)):
+            raise ValueError("Ungültiger Schlüssel")
+        if key.endswith(("model_words", "model_lines")) and not valid_model_name(value):
             raise ValueError("Ungültiger Modellname")
-        with db.tx() as c:
+    with db.tx() as c:
+        if value is None:
+            c.execute("DELETE FROM app_config WHERE key = ?", (key,))
+        else:
             c.execute(
                 "INSERT INTO app_config(key, value, updated_at) VALUES (?, ?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -184,28 +201,90 @@ def set_model(kind: str, value: str | None) -> None:
     config_reset()
 
 
+def provider() -> str:
+    """Aktiver Anbieter: Admin-Wahl, sonst Umgebung (GROQ_API_KEY → groq, sonst ollama)."""
+    p = get_config("provider")
+    if p in ("ollama", "eigen") and not custom_allowed():
+        p = ""
+    return p if p in PROVIDER_LABELS else PROVIDER
+
+
+def ollama_url() -> str:
+    return ollama.base_url(get_config("ollama_url") if custom_allowed() else "")
+
+
+def default_model(kind: str, prov: str | None = None) -> str:
+    prov = prov or provider()
+    kind = "words" if kind == "phrases" else kind
+    if prov == "groq":
+        return _GROQ_LINES if kind == "lines" else _GROQ_WORDS
+    return _OLLAMA_MODEL if prov == "ollama" else ""
+
+
+def model_for(kind: str) -> str:
+    """Modell für „words“, „lines“ oder „phrases“: Admin-Wahl für den aktiven Anbieter, sonst dessen Standard."""
+    prov = provider()
+    kind = "words" if kind == "phrases" else kind        # Redewendungen nutzen das Wort-Modell
+    override = get_config(_MODEL_KEYS[prov].get(kind, ""))
+    return override or default_model(kind, prov)
+
+
+def active_models() -> list[str]:
+    return sorted({m for k in ("words", "lines", "phrases") if (m := model_for(k))})
+
+
+def set_model(kind: str, value: str | None, prov: str | None = None) -> None:
+    """Modell für „words“ oder „lines“ des Anbieters (Standard: aktiver) festlegen; None = Standard."""
+    prov = prov or provider()
+    if kind not in _MODEL_KEYS["groq"]:
+        raise ValueError(f"unbekannte Art: {kind}")
+    set_config(_MODEL_KEYS[prov][kind], value)
+
+
+def _creds(prov: str) -> tuple[str, str]:
+    if prov == "eigen":
+        return get_config("eigen_url"), get_config("eigen_key")
+    return GROQ_URL, get_config("groq_key") or GROQ_API_KEY
+
+
+def endpoint() -> tuple[str, str]:
+    """(Adresse, Schlüssel) für die OpenAI-kompatible Chat-Schnittstelle des aktiven Anbieters (Groq oder eigener)."""
+    return _creds(provider())
+
+
 _HIDDEN_MODELS = ("whisper", "tts", "guard", "playai", "orpheus", "compound")
-_groq_models_cache: tuple[float, list[str]] | None = None
+_models_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+
+
+def _openai_models(base: str, key: str) -> list[str]:
+    """GET {base}/models bei OpenAI-kompatiblen Anbietern; bei Fehler leer."""
+    try:
+        r = httpx.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=10)
+        r.raise_for_status()
+        return sorted(m["id"] for m in r.json().get("data", []) if not any(x in m["id"].lower() for x in _HIDDEN_MODELS))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def provider_models(prov: str | None = None) -> list[str]:
+    """Modelle, die der Anbieter anbietet (Groq/eigener: 10 min gecacht; Ollama: installierte, 10 s gecacht)."""
+    prov = prov or provider()
+    if prov == "ollama":
+        return [m["name"] for m in ollama.list_models(ollama_url())["models"]]
+    url, key = _creds(prov)
+    if not url or (prov == "groq" and not key):
+        return []
+    base = re.sub(r"/chat/completions/?$", "", url).rstrip("/")
+    hit = _models_cache.get((prov, base))
+    if hit is not None and time.monotonic() - hit[0] < 600:
+        return hit[1]
+    models = _openai_models(base, key)
+    _models_cache[(prov, base)] = (time.monotonic(), models)
+    return models
 
 
 def groq_models() -> list[str]:
-    """Chat-Modelle, die der Groq-Key nutzen darf (10 min gecacht; bei Fehler leer)."""
-    global _groq_models_cache
-    hit = _groq_models_cache
-    if hit is not None and time.monotonic() - hit[0] < 600:
-        return hit[1]
-    models: list[str] = []
-    if GROQ_API_KEY:
-        try:
-            r = httpx.get("https://api.groq.com/openai/v1/models",
-                          headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, timeout=10)
-            r.raise_for_status()
-            models = sorted(m["id"] for m in r.json().get("data", [])
-                            if not any(x in m["id"].lower() for x in _HIDDEN_MODELS))
-        except Exception:
-            models = []
-    _groq_models_cache = (time.monotonic(), models)
-    return models
+    return provider_models("groq")
 
 
 # Drei eigene Beispielzeilen für den Modelltest (keine echten Songtexte)
@@ -218,8 +297,12 @@ def benchmark(model: str) -> dict:
     if not valid_model_name(model):
         out["error"] = "Ungültiger Modellname"
         return out
-    if PROVIDER != "groq" or not GROQ_API_KEY:
-        out["error"] = "Der Modelltest braucht Groq (GROQ_API_KEY)"
+    prov = provider()
+    if prov == "groq" and not endpoint()[1]:
+        out["error"] = "Für Groq fehlt der API-Schlüssel (Admin oder GROQ_API_KEY)"
+        return out
+    if prov == "eigen" and not endpoint()[0]:
+        out["error"] = "Für den eigenen Anbieter fehlt die Adresse"
         return out
     prompt = LINES_PROMPT.format(
         src=_name("it"), tgt=_name("de"), song="Test", artist="",
@@ -228,7 +311,9 @@ def benchmark(model: str) -> dict:
     before = usage_today(model)[1]
     t0 = time.perf_counter()
     try:
-        result = _groq(prompt, _string_list(len(_BENCH_LINES)), 1500, 60, retries=2, model=model)
+        schema = _string_list(len(_BENCH_LINES))
+        result = (_ollama(prompt, schema, 1500, 180, model=model) if prov == "ollama"
+                  else _groq(prompt, schema, 1500, 60, retries=2, model=model))
         out["output"] = [re.sub(r"^\s*\d+[.)]\s*", "", t).strip() for t in result.get("lines", [])]
         out["ok"] = len(out["output"]) == len(_BENCH_LINES)
         if not out["ok"]:
@@ -242,6 +327,8 @@ def benchmark(model: str) -> dict:
 
 def budget_exhausted(model: str | None = None) -> bool:
     """Free-tier lock; without a model: is any of the models we need used up?"""
+    if provider() != "groq":
+        return False                      # Tageslimit gibt es nur beim kostenlosen Groq-Kontingent
     for m in [model] if model else active_models():
         requests, tokens = usage_today(m)
         if tokens >= DAILY_TOKENS or requests >= DAILY_REQUESTS:
@@ -271,22 +358,27 @@ def llm_available() -> tuple[bool, str]:
 
 
 def _llm_available_uncached() -> tuple[bool, str]:
-    if PROVIDER == "groq":
-        if not GROQ_API_KEY:
-            return False, "GROQ_API_KEY fehlt (.env)"
+    prov = provider()
+    if prov == "groq":
+        if not endpoint()[1]:
+            return False, "Groq-Schlüssel fehlt (Admin-Seite oder GROQ_API_KEY in .env)"
         used = " · ".join(f"{m.split('/')[-1]} {usage_today(m)[1]:,}" for m in active_models())
         used = f"{used} / {DAILY_TOKENS:,} Tokens".replace(",", ".")
         if budget_exhausted():
             return False, f"Kostenloser Tagesrahmen aufgebraucht ({used}) – morgen geht es weiter"
         return True, f"Groq heute: {used}"
-    try:
-        r = httpx.get(f"{OLLAMA_URL}/api/tags", timeout=3)
-        names = [m["name"] for m in r.json().get("models", [])]
-    except Exception:
+    if prov == "eigen":
+        url, _ = endpoint()
+        if not url or not model_for("words"):
+            return False, "Eigener Anbieter: Adresse und Modell fehlen (Admin-Seite)"
+        return True, f"{url.split('//')[-1].split('/')[0]} · {' · '.join(active_models())}"
+    res = ollama.list_models(ollama_url())
+    if not res["ok"]:
         return False, "Ollama läuft nicht (ollama serve starten)"
-    if MODEL not in names and f"{MODEL}:latest" not in names:
-        return False, f"Modell {MODEL} fehlt (ollama pull {MODEL})"
-    return True, f"Ollama · {MODEL}"
+    missing = [m for m in active_models() if not ollama.installed(m, ollama_url())]
+    if missing:
+        return False, f"Modell {missing[0]} fehlt (ollama pull {missing[0]})"
+    return True, f"Ollama · {' · '.join(active_models())}"
 
 
 ollama_available = llm_available  # old name
@@ -299,15 +391,15 @@ def _name(lang: str) -> str:
 def _chat(prompt: str, schema: dict, kind: str = "words", max_tokens: int = 4096, timeout: float = 600) -> dict:
     """One cached structured-output call; max_tokens stops runaway answers."""
     key = hashlib.sha256(
-        f"{PROMPT_VERSION[kind]}|{PROVIDER}:{model_for(kind)}|{json.dumps(schema)}|{prompt}".encode()
+        f"{PROMPT_VERSION[kind]}|{provider()}:{model_for(kind)}|{json.dumps(schema)}|{prompt}".encode()
     ).hexdigest()
     row = db.connect().execute("SELECT response FROM translation_cache WHERE key = ?", (key,)).fetchone()
     if row:
         return json.loads(row["response"])
-    if PROVIDER == "groq":
-        result = _groq(prompt, schema, max_tokens, timeout, model=model_for(kind))
+    if provider() == "ollama":
+        result = _ollama(prompt, schema, max_tokens, timeout, model=model_for(kind))
     else:
-        result = _ollama(prompt, schema, max_tokens, timeout)
+        result = _groq(prompt, schema, max_tokens, timeout, model=model_for(kind))
     with db.tx() as c:
         c.execute(
             "INSERT INTO translation_cache(key, response, created_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET response = excluded.response, created_at = excluded.created_at",
@@ -316,12 +408,12 @@ def _chat(prompt: str, schema: dict, kind: str = "words", max_tokens: int = 4096
     return result
 
 
-def _ollama(prompt: str, schema: dict, max_tokens: int, timeout: float) -> dict:
+def _ollama(prompt: str, schema: dict, max_tokens: int, timeout: float, model: str | None = None) -> dict:
     try:
         r = httpx.post(
-            f"{OLLAMA_URL}/api/chat",
+            f"{ollama_url()}/api/chat",
             json={
-                "model": MODEL,
+                "model": model or model_for("words"),
                 "messages": [{"role": "user", "content": prompt}],
                 "format": schema,
                 "stream": False,
@@ -361,25 +453,32 @@ def _reasoning_off(model: str) -> dict:
 
 
 def _groq(prompt: str, schema: dict, max_tokens: int, timeout: float, retries: int = 8, model: str = MODEL) -> dict:
-    """OpenAI-compatible call; waits and retries when the free tier's per-minute limit is hit."""
+    """OpenAI-compatible call (Groq or own provider); waits and retries when a per-minute limit is hit."""
+    url, key = endpoint()
+    prov = provider()
+    label = PROVIDER_LABELS.get(prov, prov).split(" (")[0]
+    if not model:
+        raise LLMError("Kein Modell gewählt (Admin-Seite)")
+    if not url:
+        raise LLMError("Keine Adresse für den Anbieter eingetragen (Admin-Seite)")
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
         "seed": 1,
         "max_completion_tokens": max_tokens,
-        **_reasoning_off(model),  # reasoning tokens count against the daily limit
+        **(_reasoning_off(model) if prov == "groq" else {}),  # reasoning tokens count against the daily limit
         "response_format": {
             "type": "json_schema",
             "json_schema": {"name": "answer", "strict": True, "schema": strict_schema(schema)},
         },
     }
-    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
     for attempt in range(retries):
-        if budget_exhausted(model):  # free-tier lock, checked before every single request
+        if budget_exhausted(model):  # free-tier lock (Groq only), checked before every single request
             raise LLMError("Kostenloser Tagesrahmen aufgebraucht – morgen geht es weiter")
         try:
-            r = httpx.post(GROQ_URL, json=body, headers=headers, timeout=timeout)
+            r = httpx.post(url, json=body, headers=headers, timeout=timeout)
         except httpx.HTTPError as e:
             if attempt == retries - 1:
                 raise LLMError(str(e)) from e
@@ -387,10 +486,10 @@ def _groq(prompt: str, schema: dict, max_tokens: int, timeout: float, retries: i
             continue
         if r.status_code == 429:  # per-minute limit: wait as told, then try again
             if "per day" in r.text or "TPD" in r.text or "RPD" in r.text:
-                raise LLMError("Groq-Tageslimit erreicht – morgen geht es weiter")
+                raise LLMError(f"{label}-Tageslimit erreicht – morgen geht es weiter")
             wait = float(r.headers.get("retry-after") or 10) + 0.5
             if STATUS_HOOK:
-                STATUS_HOOK(f"Groq-Minutenlimit – warte {wait:.0f} s …")
+                STATUS_HOOK(f"{label}-Minutenlimit – warte {wait:.0f} s …")
             time.sleep(wait)
             if STATUS_HOOK:
                 STATUS_HOOK(None)
@@ -399,14 +498,14 @@ def _groq(prompt: str, schema: dict, max_tokens: int, timeout: float, retries: i
             time.sleep(2 ** attempt)
             continue
         if r.status_code != 200:
-            raise LLMError(f"Groq {r.status_code}: {r.text[:300]}")
+            raise LLMError(f"{label} {r.status_code}: {r.text[:300]}")
         data = r.json()
         _record_usage(int((data.get("usage") or {}).get("total_tokens") or 0), model)
         try:
             return json.loads(data["choices"][0]["message"]["content"])
         except (KeyError, IndexError, json.JSONDecodeError) as e:
-            raise LLMError(f"Groq-Antwort unlesbar: {e}") from e
-    raise LLMError("Groq antwortet nicht (zu viele Versuche)")
+            raise LLMError(f"{label}-Antwort unlesbar: {e}") from e
+    raise LLMError(f"{label} antwortet nicht (zu viele Versuche)")
 
 
 def _string_list(n: int) -> dict:
