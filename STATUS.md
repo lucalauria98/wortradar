@@ -72,7 +72,9 @@ Folgepunkt (nicht im Plan): die Lernkarte `/songs/api/study/…/next` braucht 17
 
 **Phase 4 erledigt (2026-12-07):** Bug „grüne Wörter werden abgefragt“. `core/coverage.py`: `GREEN_P = 0.5` + `is_green(status, p)` als EINE Regel (`web/main.word_known` und `extras.deck_rows` nutzen sie); Quiz fragt nur rote Wörter (`QUIZ_P_MAX` entfällt), `_compute_stats`-Defizite (= „Wörter bis 98 %“), `unlock_words` und `global_roi_words` überspringen grüne Wörter; Coverage-Prozent unverändert. `web/static/app.js`: Klick schickt `{known: gewünschter Zustand}` und färbt ALLE Vorkommen (`setKnown`), Passage-Markierung ebenso; `toggle_word` setzt den Zustand explizit. `tests/test_texte/test_gruen.py`. 183 Tests grün.
 
-**NÄCHSTER SCHRITT für Sonnet:** Phase 5 (Bibliothek zeigt Texte und Songs: `songs/library.py`, `library.html`, Song-Lernen auffindbar).
+**Phase 5 erledigt (2026-12-07):** Bibliothek zeigt „📄 Texte“ und „🎵 Songs“ (`songs/library.py::library_songs`, 3 Abfragen unabhängig von der Songzahl; Karten mit Cover/Interpret/% verstanden → `/songs/#/s/{id}`), Leerzustand mit zwei Knöpfen, Song-Lernen verlinkt in `learn.html`/`learn_done.html`, Tab „Bibliothek“ in der Songs-Oberfläche aktiv markiert. `tests/test_songs/test_library.py`. 194 Tests grün.
+
+**NÄCHSTER SCHRITT für Sonnet:** Phase 6 (Titel/Interpret eigener Texte bearbeiten: `db.update_document_meta`, `POST /doc/{id}/meta`, `<details>`-Formular in `document.html`).
 
 Kernbefunde der Analyse (Details im Plan):
 - Langsamkeit: `core/db.py` braucht 3 Roundtrips pro Abfrage (kein autocommit); Bibliothek ruft `doc_stats`

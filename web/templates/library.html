@@ -23,12 +23,19 @@
 
 <h1>Bibliothek</h1>
 
-{% if not docs %}
+{% if not docs and not songs %}
   <div class="card center">
-    <p class="muted">Noch nichts importiert.</p>
-    <a class="btn primary" href="/import">➕ Ersten Text importieren</a>
+    <p class="muted">Noch nichts in der Bibliothek.</p>
+    <div class="row-btns" style="justify-content:center">
+      <a class="btn primary" href="/import">📄 Text importieren</a>
+      <a class="btn primary" href="/songs/">🎵 Song suchen</a>
+    </div>
   </div>
 {% else %}
+  <h2>📄 Texte</h2>
+  {% if not docs %}
+    <p class="muted">Noch keine Texte. <a href="/import">Text importieren</a></p>
+  {% endif %}
   {% for d in docs %}
   <a class="card tap" href="/doc/{{ d.id }}">
     <strong>{{ d.icon }} {{ d.title }}</strong>{% if d.artist %}<div class="muted small-text">{{ d.artist }}</div>{% endif %}
@@ -37,6 +44,29 @@
       {% if d.words_to_98 > 0 %}· {{ d.words_to_98 }} Wörter bis 98%{% endif %}</div>
   </a>
   {% endfor %}
-  <a class="btn primary" href="/import">➕ Neuer Import</a>
+
+  <h2>🎵 Songs</h2>
+  {% if not songs %}
+    <p class="muted">Noch keine Songs. <a href="/songs/">Song suchen</a></p>
+  {% endif %}
+  {% for s in songs %}
+  <a class="card tap songcard" href="/songs/#/s/{{ s.id }}">
+    {% if s.cover %}<img class="cover" src="{{ s.cover }}" alt="" loading="lazy" referrerpolicy="no-referrer">
+    {% else %}<span class="cover ph">🎵</span>{% endif %}
+    <div class="songinfo">
+      <strong>{{ s.title }}</strong>{% if s.artist %}<div class="muted small-text">{{ s.artist }}</div>{% endif %}
+      {% if s.understood is not none %}
+        <div class="bar"><span style="width: {{ s.understood }}%"></span></div>
+        <div class="muted">{{ s.understood }}% verstanden</div>
+      {% else %}
+        <div class="muted">{{ s.status_label }}</div>
+      {% endif %}
+    </div>
+  </a>
+  {% endfor %}
+  <div class="row-btns">
+    <a class="btn primary" href="/import">📄 Text importieren</a>
+    <a class="btn primary" href="/songs/">🎵 Song suchen</a>
+  </div>
 {% endif %}
 {% endblock %}

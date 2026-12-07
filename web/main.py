@@ -37,6 +37,7 @@ from core.coverage import doc_analysis, doc_stats_many, is_green, unlock_words  
 from core.importers import parse_pasted, parse_upload  # noqa: E402
 from core.pipeline import ingest_document  # noqa: E402
 from songs import pipeline as songs_pipeline  # noqa: E402
+from songs.library import library_songs  # noqa: E402
 from songs.api import app as songs_app  # noqa: E402
 
 BASE = Path(__file__).resolve().parent
@@ -208,7 +209,7 @@ def library(request: Request):
     test = request.session.get("test")
     test_paused = bool(test) and "seed" in test and not test.get("pending")
     return templates.TemplateResponse(request, "library.html", {
-        "request": request, "user": user, "docs": docs,
+        "request": request, "user": user, "docs": docs, "songs": library_songs(),
         "calibrated": vm.is_calibrated(),
         "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None,
         "test_paused": test_paused,
