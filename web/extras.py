@@ -13,6 +13,7 @@ from core.coverage import GREEN_P, doc_stats_many, global_roi_words, quiz_candid
 from core.nlp import engine_name
 from songs import db as songs_db
 from songs import srs as songs_srs
+from web import admin_routes
 
 router = APIRouter()
 templates = None          # wird von web/main.py gesetzt
@@ -267,7 +268,7 @@ def settings(request: Request):
         "user": user, "cfg": dictionary.get_ai_config(), "providers": dictionary.PROVIDERS,
         "own": {k: own[k] or "" for k in ("ai_provider", "ai_url", "ai_model")},
         "has_key": bool(own["ai_key"]), "dict_size": db.dict_size(), "engine": engine_name(),
-        "calibrated": vm.is_calibrated(),
+        "calibrated": vm.is_calibrated(), "is_admin": admin_routes.is_admin(user),
         "vocab": vm.estimate_vocab_size() if vm.is_calibrated() else None})
 
 

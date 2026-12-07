@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import traceback
 
-from core import pg
+from core import pg, profiling
 
 from . import db, lyrics, sources, textproc, translate
 
@@ -32,7 +33,22 @@ def wake() -> None:
     _wake.set()
 
 
+_saved_task: list = []
+
+
+def _wait_hook(msg: str | None) -> None:
+    """Wartezeit des Sprachmodells in der Statusleiste anzeigen und danach die vorige Aufgabe wiederherstellen."""
+    if msg is None:
+        if _saved_task:
+            _status["task"] = _saved_task.pop()
+    else:
+        if not _saved_task:
+            _saved_task.append(_status["task"])
+        _status["task"] = msg
+
+
 def start() -> None:
+    translate.STATUS_HOOK = _wait_hook
     threading.Thread(target=_loop, name="pipeline", daemon=True).start()
 
 
@@ -40,7 +56,10 @@ def _loop() -> None:
     pg.mark_worker_thread()  # nutzerübergreifend: Import, Lyrics und Übersetzung für alle Sammlungen
     while True:
         try:
+            t0 = time.perf_counter()
             did_work = _step()
+            if did_work and profiling.ENABLED:
+                print(f"[profil] Worker: {_status['task']} · {(time.perf_counter() - t0) * 1000:.0f} ms", flush=True)
             _status["error"] = None
         except translate.LLMError as e:
             _status["error"] = f"Übersetzung: {e}"

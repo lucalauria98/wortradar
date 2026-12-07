@@ -16,7 +16,11 @@
 <h2>📊 Statistik</h2>
 <div class="card"><a class="btn" href="/statistik">📊 Statistik ansehen</a></div>
 
-<h2>🤖 Übersetzung (nur offene Modelle)</h2>
+{% if is_admin %}<h2>🛠️ Admin</h2>
+<div class="card"><a class="btn" href="/admin">🛠️ Modelle für Songs testen und umschalten</a></div>
+
+{% endif %}<h2>🤖 Übersetzung im Texte-Deck</h2>
+<p class="muted small-text" style="margin-top:-6px">Gilt nur für die Wörterbuch-Übersetzung der Texte, nicht für Songs.</p>
 <div class="card">
   {% if cfg.provider %}<p>✅ Aktiv: <strong>{{ providers[cfg.provider].label }}</strong> · {{ cfg.model }}</p>
   {% else %}<p class="muted">Noch keine KI aktiv. Wörterbuch und manuelle Übersetzung funktionieren trotzdem.</p>{% endif %}

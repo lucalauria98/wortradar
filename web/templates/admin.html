@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% set active = 'settings' %}
+{% block title %}Admin · WortRadar{% endblock %}
+{% block body %}
+<div class="topbar"><a href="/einstellungen" class="muted">← Profil</a></div>
+<h1>🛠️ Admin</h1>
+{% include "_flash.html" %}
+
+<h2>🎵 Übersetzungsmodell für Songs</h2>
+<div class="card">
+  {% if not groq %}<p class="muted">Die Modellwahl gilt nur mit Groq. Aktuell läuft ein lokales Modell.</p>{% endif %}
+  <form method="post" action="/admin/modelle" class="stack">
+    <label>Wörter (genaue Bedeutung je Wort)
+      <input name="words" list="groq-models" value="{{ models.words.current }}" {{ '' if groq else 'disabled' }}></label>
+    <p class="muted small-text">Standard: {{ models.words.default }}{% if models.words.custom %} · <strong>eigene Wahl aktiv</strong>{% endif %}</p>
+    <label>Zeilen und Redewendungen
+      <input name="lines" list="groq-models" value="{{ models.lines.current }}" {{ '' if groq else 'disabled' }}></label>
+    <p class="muted small-text">Standard: {{ models.lines.default }}{% if models.lines.custom %} · <strong>eigene Wahl aktiv</strong>{% endif %}</p>
+    <datalist id="groq-models">{% for m in available %}<option value="{{ m }}">{% endfor %}</datalist>
+    <button class="btn primary" {{ '' if groq else 'disabled' }}>Speichern</button>
+  </form>
+  <form method="post" action="/admin/modelle"><input type="hidden" name="reset" value="1">
+    <button class="btn" {{ '' if groq else 'disabled' }}>Auf Standard zurücksetzen</button></form>
+  {% if groq and not available %}<p class="muted small-text">Die Modellliste von Groq ließ sich nicht laden – Namen kannst du trotzdem eintippen.</p>{% endif %}
+</div>
+
+<h2>🧪 Modell ausprobieren</h2>
+<div class="card">
+  <p class="muted">Übersetzt drei eigene italienische Beispielzeilen (Verbrauch: wenige hundert Tokens) und misst Dauer und Tokens.</p>
+  <form method="post" action="/admin/modelle/test" class="stack">
+    <label>Modell <input name="model" list="groq-models" value="{{ result.model if result else models.words.current }}" required></label>
+    <button class="btn" {{ '' if groq else 'disabled' }}>Testen</button>
+  </form>
+  {% if result %}
+  <div class="alert {{ 'ok' if result.ok else 'warn' }}">
+    {% if result.ok %}✅ {{ result.model }} · {{ result.ms }} ms · {{ result.tokens }} Tokens
+    {% else %}⚠️ {{ result.error or 'Kein Ergebnis' }}{% endif %}
+    {% if result.output %}<ul>{% for l in result.output %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<h2>📈 Verbrauch heute</h2>
+<div class="card">
+  {% for u in usage %}<p>{{ u.model }}: {{ "{:,}".format(u.tokens).replace(",", ".") }} / {{ "{:,}".format(daily_tokens).replace(",", ".") }} Tokens · {{ u.requests }} Anfragen</p>
+  {% else %}<p class="muted">Keine Daten.</p>{% endfor %}
+</div>
+{% endblock %}

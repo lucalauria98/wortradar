@@ -18,7 +18,7 @@ def no_llm(monkeypatch):
 
 SONG_TABLES = (
     "reviews, card_states, cards, occurrence_translations, line_translations, occurrences, words, lines, "
-    "song_translations, playlist_songs, song_isrcs, songs, playlists, translation_cache, llm_usage, settings"
+    "song_translations, playlist_songs, song_isrcs, songs, playlists, translation_cache, llm_usage, app_config, settings"
 )
 
 

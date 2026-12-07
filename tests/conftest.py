@@ -50,6 +50,9 @@ def clear_caches() -> None:
 
     vocab_model.forget_model_cache()
     db.dict_size_invalidate()
+    from songs import translate  # noqa: PLC0415
+
+    translate.config_reset()
 
 
 def truncate(sql_tables: str) -> None:

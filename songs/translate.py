@@ -43,7 +43,7 @@ MODEL = (
 # (gpt-oss-20b was tried and translated Italian lines clearly worse; qwen3.8-27b matches gpt-oss-120b there)
 FAST_MODEL = os.environ.get("GROQ_FAST_MODEL", "qwen/qwen3.8-27b") if PROVIDER == "groq" else MODEL
 # Expressions stay on MODEL: Qwen returned none at all for them (tested on "Tornerò"/"Sarà perché ti amo").
-MODEL_FOR = {"words": MODEL, "lines": FAST_MODEL, "phrases": MODEL}
+MODEL_FOR = {"words": MODEL, "lines": FAST_MODEL, "phrases": MODEL}  # Standard; /admin kann words/lines überschreiben
 # Free-tier lock: stop at 90 % of Groq's free daily limits (gpt-oss-120b: 200K tokens, 1K requests).
 # Nothing is ever charged without a payment method at Groq; this also keeps us clear of the limits.
 DAILY_TOKENS = int(os.environ.get("GROQ_DAILY_TOKENS", "180000"))
@@ -90,6 +90,11 @@ class LLMError(RuntimeError):
     pass
 
 
+# Wird vom Worker gesetzt: hook(text) meldet eine Wartezeit, hook(None) das Ende. So sieht man in der Statusleiste,
+# dass die App auf das Groq-Minutenlimit wartet und nicht hängt.
+STATUS_HOOK = None
+
+
 OllamaError = LLMError  # old name
 
 
@@ -116,9 +121,128 @@ def _record_usage(tokens: int, model: str = MODEL) -> None:
         )
 
 
+# --- Modellwahl (Admin-Seite): Überschreibungen liegen in songs.app_config, 60 s gecacht ---------------------
+_CONFIG_KEY = {"words": "model_words", "lines": "model_lines"}   # „phrases“ nutzt das Wort-Modell
+_CFG_TTL = 60.0
+_cfg_cache: tuple[float, dict[str, str]] | None = None
+_MODEL_NAME = re.compile(r"[A-Za-z0-9/._:-]{1,100}")
+
+
+def valid_model_name(value: str) -> bool:
+    return bool(_MODEL_NAME.fullmatch(value or ""))
+
+
+def _config() -> dict[str, str]:
+    global _cfg_cache
+    hit = _cfg_cache
+    if hit is not None and time.monotonic() - hit[0] < _CFG_TTL:
+        return hit[1]
+    try:
+        cfg = {r["key"]: r["value"] for r in db.connect().execute("SELECT key, value FROM app_config")}
+    except Exception:  # Tabelle fehlt (alte Datenbank) oder DB kurz weg: Standardmodelle verwenden
+        cfg = {}
+    _cfg_cache = (time.monotonic(), cfg)
+    return cfg
+
+
+def config_reset() -> None:
+    global _cfg_cache
+    _cfg_cache = None
+    llm_available_reset()
+
+
+def model_for(kind: str) -> str:
+    """Das Modell für „words“, „lines“ oder „phrases“: Admin-Einstellung, sonst Standard. Ollama: immer MODEL."""
+    if PROVIDER != "groq":
+        return MODEL
+    kind = "words" if kind == "phrases" else kind
+    override = _config().get(_CONFIG_KEY.get(kind, ""))
+    return override or MODEL_FOR.get(kind, MODEL)
+
+
+def active_models() -> list[str]:
+    return sorted({model_for(k) for k in ("words", "lines", "phrases")})
+
+
+def set_model(kind: str, value: str | None) -> None:
+    """Modell für „words“ oder „lines“ festlegen; None = zurück zum Standard."""
+    if kind not in _CONFIG_KEY:
+        raise ValueError(f"unbekannte Art: {kind}")
+    key = _CONFIG_KEY[kind]
+    if value is None:
+        with db.tx() as c:
+            c.execute("DELETE FROM app_config WHERE key = ?", (key,))
+    else:
+        if not valid_model_name(value):
+            raise ValueError("Ungültiger Modellname")
+        with db.tx() as c:
+            c.execute(
+                "INSERT INTO app_config(key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (key, value, db.now()),
+            )
+    config_reset()
+
+
+_HIDDEN_MODELS = ("whisper", "tts", "guard", "playai", "orpheus", "compound")
+_groq_models_cache: tuple[float, list[str]] | None = None
+
+
+def groq_models() -> list[str]:
+    """Chat-Modelle, die der Groq-Key nutzen darf (10 min gecacht; bei Fehler leer)."""
+    global _groq_models_cache
+    hit = _groq_models_cache
+    if hit is not None and time.monotonic() - hit[0] < 600:
+        return hit[1]
+    models: list[str] = []
+    if GROQ_API_KEY:
+        try:
+            r = httpx.get("https://api.groq.com/openai/v1/models",
+                          headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, timeout=10)
+            r.raise_for_status()
+            models = sorted(m["id"] for m in r.json().get("data", [])
+                            if not any(x in m["id"].lower() for x in _HIDDEN_MODELS))
+        except Exception:
+            models = []
+    _groq_models_cache = (time.monotonic(), models)
+    return models
+
+
+# Drei eigene Beispielzeilen für den Modelltest (keine echten Songtexte)
+_BENCH_LINES = ["Domani torno a casa", "Il mare è calmo stasera", "Non ho paura del buio"]
+
+
+def benchmark(model: str) -> dict:
+    """Übersetzt die Beispielzeilen mit `model` (ohne Cache) und misst Dauer und Tokens."""
+    out = {"ok": False, "ms": 0, "tokens": 0, "output": [], "error": None, "model": model}
+    if not valid_model_name(model):
+        out["error"] = "Ungültiger Modellname"
+        return out
+    if PROVIDER != "groq" or not GROQ_API_KEY:
+        out["error"] = "Der Modelltest braucht Groq (GROQ_API_KEY)"
+        return out
+    prompt = LINES_PROMPT.format(
+        src=_name("it"), tgt=_name("de"), song="Test", artist="",
+        lyrics="(same as the numbered lines below)",
+        numbered="\n".join(f"{i + 1}. {l}" for i, l in enumerate(_BENCH_LINES)))
+    before = usage_today(model)[1]
+    t0 = time.perf_counter()
+    try:
+        result = _groq(prompt, _string_list(len(_BENCH_LINES)), 1500, 60, retries=2, model=model)
+        out["output"] = [re.sub(r"^\s*\d+[.)]\s*", "", t).strip() for t in result.get("lines", [])]
+        out["ok"] = len(out["output"]) == len(_BENCH_LINES)
+        if not out["ok"]:
+            out["error"] = f"{len(out['output'])} statt {len(_BENCH_LINES)} Zeilen zurückbekommen"
+    except LLMError as e:
+        out["error"] = str(e)
+    out["ms"] = int((time.perf_counter() - t0) * 1000)
+    out["tokens"] = max(0, usage_today(model)[1] - before)
+    return out
+
+
 def budget_exhausted(model: str | None = None) -> bool:
     """Free-tier lock; without a model: is any of the models we need used up?"""
-    for m in [model] if model else sorted(set(MODEL_FOR.values())):
+    for m in [model] if model else active_models():
         requests, tokens = usage_today(m)
         if tokens >= DAILY_TOKENS or requests >= DAILY_REQUESTS:
             return True
@@ -150,7 +274,7 @@ def _llm_available_uncached() -> tuple[bool, str]:
     if PROVIDER == "groq":
         if not GROQ_API_KEY:
             return False, "GROQ_API_KEY fehlt (.env)"
-        used = " · ".join(f"{m.split('/')[-1]} {usage_today(m)[1]:,}" for m in sorted(set(MODEL_FOR.values())))
+        used = " · ".join(f"{m.split('/')[-1]} {usage_today(m)[1]:,}" for m in active_models())
         used = f"{used} / {DAILY_TOKENS:,} Tokens".replace(",", ".")
         if budget_exhausted():
             return False, f"Kostenloser Tagesrahmen aufgebraucht ({used}) – morgen geht es weiter"
@@ -175,13 +299,13 @@ def _name(lang: str) -> str:
 def _chat(prompt: str, schema: dict, kind: str = "words", max_tokens: int = 4096, timeout: float = 600) -> dict:
     """One cached structured-output call; max_tokens stops runaway answers."""
     key = hashlib.sha256(
-        f"{PROMPT_VERSION[kind]}|{PROVIDER}:{MODEL_FOR.get(kind, MODEL)}|{json.dumps(schema)}|{prompt}".encode()
+        f"{PROMPT_VERSION[kind]}|{PROVIDER}:{model_for(kind)}|{json.dumps(schema)}|{prompt}".encode()
     ).hexdigest()
     row = db.connect().execute("SELECT response FROM translation_cache WHERE key = ?", (key,)).fetchone()
     if row:
         return json.loads(row["response"])
     if PROVIDER == "groq":
-        result = _groq(prompt, schema, max_tokens, timeout, model=MODEL_FOR.get(kind, MODEL))
+        result = _groq(prompt, schema, max_tokens, timeout, model=model_for(kind))
     else:
         result = _ollama(prompt, schema, max_tokens, timeout)
     with db.tx() as c:
@@ -264,7 +388,12 @@ def _groq(prompt: str, schema: dict, max_tokens: int, timeout: float, retries: i
         if r.status_code == 429:  # per-minute limit: wait as told, then try again
             if "per day" in r.text or "TPD" in r.text or "RPD" in r.text:
                 raise LLMError("Groq-Tageslimit erreicht – morgen geht es weiter")
-            time.sleep(float(r.headers.get("retry-after") or 10) + 0.5)
+            wait = float(r.headers.get("retry-after") or 10) + 0.5
+            if STATUS_HOOK:
+                STATUS_HOOK(f"Groq-Minutenlimit – warte {wait:.0f} s …")
+            time.sleep(wait)
+            if STATUS_HOOK:
+                STATUS_HOOK(None)
             continue
         if r.status_code >= 500:
             time.sleep(2 ** attempt)

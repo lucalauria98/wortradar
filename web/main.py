@@ -499,6 +499,12 @@ lexikon_routes.templates = templates
 lexikon_routes.login_required = login_required
 app.include_router(lexikon_routes.router)
 
+from web import admin_routes  # noqa: E402
+
+admin_routes.templates = templates
+admin_routes.login_required = login_required
+app.include_router(admin_routes.router)
+
 
 @app.get("/health")
 def health():
