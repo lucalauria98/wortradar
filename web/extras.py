@@ -301,7 +301,11 @@ def settings_ollama_models(request: Request, url: str = ""):
         return JSONResponse({"ok": False, "error": "Online gesperrt (Schutz des Servers)", "models": []})
     if url and not ollama.valid_url(url):
         return JSONResponse({"ok": False, "error": "Ungültige Adresse", "models": []})
-    return JSONResponse(ollama.list_models(url or None))
+    res = dict(ollama.list_models(url or None))
+    alle = res["models"]
+    res["models"] = [m for m in alle if m.get("chat", True)]     # Einbettungs-/OCR-Modelle übersetzen nicht
+    res["hidden"] = len(alle) - len(res["models"])
+    return JSONResponse(res)
 
 
 @router.post("/einstellungen/ki/test")

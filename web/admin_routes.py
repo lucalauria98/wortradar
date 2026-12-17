@@ -89,7 +89,9 @@ def model_list(request: Request, provider: str = "", url: str = ""):
         if url and (not translate.custom_allowed() or not ollama.valid_url(url)):
             return JSONResponse({"ok": False, "error": "Adresse nicht erlaubt", "models": []})
         res = ollama.list_models(url or translate.ollama_url())
-        return JSONResponse({"ok": res["ok"], "error": res["error"], "models": res["models"], "url": res["url"]})
+        models = [m for m in res["models"] if m.get("chat", True)]   # Einbettungs-/OCR-Modelle übersetzen nicht
+        return JSONResponse({"ok": res["ok"], "error": res["error"], "models": models,
+                             "url": res["url"], "hidden": len(res["models"]) - len(models)})
     names = translate.provider_models(provider)
     return JSONResponse({"ok": bool(names), "models": [{"name": n, "size_gb": None} for n in names],
                          "error": None if names else "Keine Modellliste erhalten (Adresse/Schlüssel prüfen)"})

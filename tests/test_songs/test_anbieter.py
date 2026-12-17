@@ -115,10 +115,13 @@ def test_groq_ohne_schluessel_nicht_verfuegbar():
 
 
 # ── Ollama ──────────────────────────────────────────────────────────────────
-def _ollama(monkeypatch, models):
+def _ollama(monkeypatch, models, nur_einbettung=()):
+    """Tut so, als liefe Ollama mit diesen Modellen (models=None: läuft nicht). Kein Netzwerk."""
     monkeypatch.setattr(ollama, "list_models", lambda url=None, timeout=3.0: {
         "ok": models is not None, "url": "http://localhost:11434", "error": None if models is not None else "aus",
-        "models": [{"name": m, "size_gb": 1.0} for m in (models or [])]})
+        "models": [{"name": m, "size_gb": 1.0, "chat": m not in nur_einbettung} for m in (models or [])]})
+    monkeypatch.setattr(ollama, "capabilities",
+                        lambda name, url=None, timeout=3.0: ["embedding"] if name in nur_einbettung else ["completion"])
 
 
 def test_ollama_status_laeuft_nicht_modell_fehlt_oder_ok(monkeypatch):
@@ -134,6 +137,34 @@ def test_ollama_status_laeuft_nicht_modell_fehlt_oder_ok(monkeypatch):
     translate.llm_available_reset()
     _ollama(monkeypatch, ["llama3.2:3b"])
     assert translate.llm_available() == (True, "Ollama · llama3.2:3b")
+
+
+def test_fehlendes_modell_nennt_die_installierten(monkeypatch):
+    """Statt nur „Modell fehlt“ soll dastehen, was stattdessen genommen werden kann."""
+    translate.set_config("provider", "ollama")
+    translate.set_model("words", "qwen3:8b")
+    translate.set_model("lines", "qwen3:8b")
+    _ollama(monkeypatch, ["bge-m3:latest", "gemma3:12b"], nur_einbettung=["bge-m3:latest"])
+    ok, info = translate.llm_available()
+    assert not ok
+    assert "ollama pull qwen3:8b" in info
+    assert "gemma3:12b" in info                 # Vorschlag
+    assert "bge-m3" not in info                 # kann nicht übersetzen → kein Vorschlag
+
+
+def test_einbettungsmodell_als_uebersetzer_wird_gemeldet(monkeypatch):
+    translate.set_config("provider", "ollama")
+    translate.set_model("words", "bge-m3:latest")
+    translate.set_model("lines", "bge-m3:latest")
+    _ollama(monkeypatch, ["bge-m3:latest"], nur_einbettung=["bge-m3:latest"])
+    ok, info = translate.llm_available()
+    assert not ok and "kann nicht übersetzen" in info
+
+
+def test_provider_models_blendet_einbettungsmodelle_aus(monkeypatch):
+    translate.set_config("provider", "ollama")
+    _ollama(monkeypatch, ["bge-m3:latest", "gemma3:12b"], nur_einbettung=["bge-m3:latest"])
+    assert translate.provider_models() == ["gemma3:12b"]
 
 
 def test_ollama_chat_benutzt_gewaehltes_modell_und_adresse(monkeypatch):

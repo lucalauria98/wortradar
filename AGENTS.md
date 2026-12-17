@@ -63,8 +63,10 @@ Welche alte Funktion wo steckt: `docs/FUNKTIONEN.md`. Architektur: `docs/ARCHITE
   graduiert sie automatisch zu status "known" und hebt sofort die Coverage
   aller Texte.
 - **Wortfarben im Text-Tab sind BINÄR** (`word_known()` in web/main.py): grün
-  („wr-known") = kenne ich, rot („wr-unknown") = kenne ich nicht. Gefüllte
-  Boxen, weißer Text. Regel: status known/ignored→grün, unknown/learning→rot,
+  (CSS-Klasse `w known`) = kenne ich, rot (`w unknown`) = kenne ich nicht.
+  Getönte Boxen (`.w.known`/`.w.unknown` in `web/static/style.css`), Klassennamen
+  müssen zu `document.html` und `setKnown()` in `app.js` passen.
+  Regel: status known/ignored→grün, unknown/learning→rot,
   sonst Prior p ≥ 0.5 → grün, sonst rot. (Bewusst KEIN gelb/blau mehr — der
   Nutzer wollte „entweder ich kenne ein Wort oder nicht".) Die Deck-Schwelle
   in `deck_rows()` nutzt dieselbe 0.5-Grenze, damit Text und Deck konsistent

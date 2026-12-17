@@ -270,7 +270,7 @@ def provider_models(prov: str | None = None) -> list[str]:
     """Modelle, die der Anbieter anbietet (Groq/eigener: 10 min gecacht; Ollama: installierte, 10 s gecacht)."""
     prov = prov or provider()
     if prov == "ollama":
-        return [m["name"] for m in ollama.list_models(ollama_url())["models"]]
+        return ollama.chat_models(ollama_url())         # ohne Einbettungs-/OCR-Modelle
     url, key = _creds(prov)
     if not url or (prov == "groq" and not key):
         return []
@@ -375,9 +375,15 @@ def _llm_available_uncached() -> tuple[bool, str]:
     res = ollama.list_models(ollama_url())
     if not res["ok"]:
         return False, "Ollama läuft nicht (ollama serve starten)"
-    missing = [m for m in active_models() if not ollama.installed(m, ollama_url())]
+    url = ollama_url()
+    missing = [m for m in active_models() if not ollama.installed(m, url)]
     if missing:
-        return False, f"Modell {missing[0]} fehlt (ollama pull {missing[0]})"
+        da = [m for m in ollama.chat_models(url) if m not in missing]
+        tipp = f" – installiert ist {', '.join(da[:3])} (im Admin auswählen)" if da else ""
+        return False, f"Modell {missing[0]} fehlt: „ollama pull {missing[0]}“{tipp}"
+    nochat = [m for m in active_models() if not ollama.can_chat(m, url)]
+    if nochat:
+        return False, f"Modell {nochat[0]} kann nicht übersetzen (nur Einbettungen/OCR) – im Admin ein anderes wählen"
     return True, f"Ollama · {' · '.join(active_models())}"
 
 

@@ -48,7 +48,9 @@
             box.hidden = false;
             box.querySelectorAll("button").forEach((b) => b.remove());
             list.innerHTML = "";
-            state.textContent = d.ok ? "Ollama – installiert:" : (d.error || "Ollama nicht erreichbar");
+            state.textContent = d.ok
+              ? "Ollama – zum Übersetzen geeignet:" + (d.hidden ? " (" + d.hidden + " ausgeblendet)" : "")
+              : (d.error || "Ollama nicht erreichbar");
             if (!d.ok && !d.models.length) { if (d.error && d.error.startsWith("Online")) box.hidden = true; return; }
             for (const m of d.models) {
               const o = document.createElement("option"); o.value = m.name; list.appendChild(o);

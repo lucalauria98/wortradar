@@ -130,6 +130,8 @@ Weiterhin offen aus 2026-12-06: Altdaten-Import, Screenshots, `v2` → `master`.
 - Deck-Bug Punkt 8b (siehe oben) – ungeklärt, braucht Live-Repro.
 
 # Letzte Änderung
+2026-12-17 – core/ollama.py, songs/translate.py, web/admin_routes.py, web/extras.py, web/templates/{admin,settings}.html, tests/test_ollama.py, tests/test_songs/test_anbieter.py, AGENTS.md – Durchklicktest gegen `wr_dev` (alle Seiten, Wortschatztest, Umfärben, Deck, Unlocks: keine Fehler, Abfragezahlen konstant bei 12 Dokumenten). Zwei Befunde behoben: Ollama-Modelle werden jetzt nach `capabilities` aus `/api/show` gefiltert (Einbettungsmodelle wie bge-m3 tauchen nicht mehr in der Modellauswahl auf), und eine fehlende Modellinstallation nennt die installierten Alternativen statt nur „ollama pull …“. AGENTS.md nannte falsche CSS-Klassen (`wr-known` statt `known`).
+
 2026-12-07 (7) – Phase 4 der Runde 2: core/coverage.py, web/main.py, web/extras.py, web/static/app.js, web/templates/quiz.html, tests/test_texte/test_gruen.py – Grün-Regel überall, Klick färbt alle Vorkommen.
 
 2026-12-07 (6) – Phase 3 der Runde 2: songs/api.py, songs/pipeline.py, songs/srs.py, songs/translate.py, songs/static/app.js, core/pg.py, supabase/migrations/0007_songs_perf.sql, tests/test_songs/test_buendeln.py + golden_build.py – Songs-API und Worker bündeln.

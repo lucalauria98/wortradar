@@ -98,7 +98,8 @@
     try {
       const r = await fetch("/admin/modelle/liste?provider=" + prov.value + url);
       const d = await r.json();
-      state.textContent = d.ok ? d.models.length + " Modelle" : (d.error || "Keine Modelle gefunden");
+      const weg = d.hidden ? " · " + d.hidden + " ohne Textausgabe ausgeblendet" : "";
+      state.textContent = d.ok ? d.models.length + " Modelle" + weg : (d.error || "Keine Modelle gefunden");
       for (const m of d.models || []) {
         const o = document.createElement("option"); o.value = m.name; list.appendChild(o);
         const b = document.createElement("button");
